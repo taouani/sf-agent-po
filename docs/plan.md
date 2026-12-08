@@ -4,11 +4,11 @@
 
 sf-agent-po v1 ships as an open-source npm package by Jun 30, 2027: a rebuild in TypeScript that masks personal data, indexes orgs of 9,000+ components, guides any model through checked steps, and records whether its stories and designs are accepted. Every decision below was agreed on 6 or 7 Nov 2026; the analysis behind them is in the [Phase 1 to 4 review](phase-1-review.md).
 
-**Status on 10 Nov 2026.** Phases 0 to 4 are built and merged (PRs #6 to #60), about five months ahead of the roadmap. 1.0.0-next.6, the first release with the guided workflows, is on npm since 10 Nov 2026. Phase 5 started the same day; its detailed plan, with your answers to D1 to D7, is the [phase 5 plan](phase-5-plan.md). Gate G3 is closed: on 10 Nov 2026 you accepted it on the three models measured (Opus 5.5 in English only, Haiku 5.5 and DeepSeek V4.1 Flash), instead of the three named in decision D4 of the [phase 4 plan](phase-4-plan.md#10-risks-and-decisions). On 8 Dec 2026 you changed that D4 to Haiku 5.5, Sonnet 5 and Sonnet 5.5 (judge Opus 5.5, through your Anthropic key); G3 stays accepted, and its rerun on the new set is in progress. Section 8 has the progress, evaluation results, limitations, backlog and what is needed from you.
+**Status on 10 Nov 2026.** Phases 0 to 4 are built and merged (PRs #6 to #60), about five months ahead of the roadmap. 1.0.0-next.6, the first release with the guided workflows, is on npm since 10 Nov 2026. Phase 5 started the same day; its detailed plan, with your answers to D1 to D7, is the [phase 5 plan](phase-5-plan.md). Gate G3 is closed: on 10 Nov 2026 you accepted it on the three models measured (Opus 5.5 in English only, Haiku 5.5 and DeepSeek V4.1 Flash), instead of the three named in decision D4 of the [phase 4 plan](phase-4-plan.md#10-risks-and-decisions). On 8 Dec 2026 you changed that D4 to Haiku 5.5, Sonnet 5 and Sonnet 5.5 (judge Opus 5.5, through your Anthropic key); G3 passed again on that set on 8 Dec 2026 (section 8). Section 8 has the progress, evaluation results, limitations, backlog and what is needed from you.
 
 ## 1. Decision log
 
-You made 21 decisions on 6 Nov 2026. You accepted every recommendation except one: sending images to the model became a Must, which led to FE4. Six more came during the build on 7 Nov 2026 (MA1, ST3a, RT1, KC1, PB1, RM1); ST3a and RT1 replace parts of ST3 and ST4. During the build, Apex and Office files also moved to our own readers instead of apex-parser and officeparser. On 10 Nov 2026 you accepted gate G3 on the three models measured instead of the D4 set (section 8). On 8 Dec 2026 you changed decision D4 of the phase 4 plan to three low-cost Anthropic models (Haiku 5.5, Sonnet 5 and Sonnet 5.5) with Opus 5.5 as the fixed judge, since your only API key is Anthropic's, and G3 is run again on them. G3 stays accepted meanwhile.
+You made 21 decisions on 6 Nov 2026. You accepted every recommendation except one: sending images to the model became a Must, which led to FE4. Six more came during the build on 7 Nov 2026 (MA1, ST3a, RT1, KC1, PB1, RM1); ST3a and RT1 replace parts of ST3 and ST4. During the build, Apex and Office files also moved to our own readers instead of apex-parser and officeparser. On 10 Nov 2026 you accepted gate G3 on the three models measured instead of the D4 set (section 8). On 8 Dec 2026 you changed decision D4 of the phase 4 plan to three low-cost Anthropic models (Haiku 5.5, Sonnet 5 and Sonnet 5.5) with Opus 5.5 as the fixed judge, since your only API key is Anthropic's, and G3 was run again on them the same day: all three pass (section 8).
 
 | ID | Decision | Chosen | Why |
 | --- | --- | --- | --- |
@@ -151,6 +151,21 @@ Phases 0 to 4 are built and merged (PRs #6 to #60). Phase 4 finished on 8 Nov 20
 | 1 Foundations | #7 to #11, #39 | npm workspaces, SQLite store with migrations, importer for 0.x contexts, content as Markdown, luxury template and scenarios, eval runner with judge, eval through OpenRouter |
 | 0 Spikes | #6, #12 | All spikes passed; WebAssembly model runtime chosen (RT1) |
 
+### Evaluation results (8 Dec 2026, the new D4 set)
+
+One run per model on all four scenarios, through Anthropic's API, judged by Opus 5.5 ([Haiku 5.5](https://github.com/taouani/sf-agent-po/actions/runs/48163903656), [Sonnet 5](https://github.com/taouani/sf-agent-po/actions/runs/48165687153), [Sonnet 5.5](https://github.com/taouani/sf-agent-po/actions/runs/48163912738)). Every model passes G3 (a mean of at least 7/10). Every task ended normally; none hit the turn limit.
+
+| Model | Mean | First try | Banking design / backlog | Insurance design / backlog | Luxury FR design / backlog | Luxury EN design / backlog |
+| --- | --- | --- | --- | --- | --- | --- |
+| Haiku 5.5 | 8.2 | 91% | 6 / 10 | 9.3 / 8.8 | 8.8 / 6.4 | 6.1 / 10 |
+| Sonnet 5 | 8.1 | 84% | 5 / 8 | 8 / 8.8 | 8.8 / 9.1 | 8.3 / 9.1 |
+| Sonnet 5.5 | 9.3 | 82% | 8 / 10 | 9.3 / 8.8 | 10 / 9.1 | 8.9 / 10 |
+
+- **Weak spots.** Four tasks score under 7. The banking design is the weakest for every model (5 to 8): the data model of the business and its owners, the RM's visibility, and retention and EU residency. Haiku 5.5 also misses on the luxury EN design (public figures' visibility, consent enforced before contact, China transfers) and on the French backlog (a Must with no story, no refused-quote criterion).
+- **Judge.** Opus 5.5 is stricter than the Sonnet 5.5 judge of 8 Nov: Haiku 5.5's luxury EN design went from 9.4 to 6.1. Compare scores only within one judge.
+- **Cost.** About $9 each for Sonnet 5 and Sonnet 5.5, and $0.50 to $2 for Haiku 5.5, plus the judge (estimate from the token counts; about 90% of input tokens were cache reads).
+- **Same vendor.** The three models and the judge are all Anthropic's, so this does not show the any-model goal; the 8 Nov DeepSeek V4.1 Flash run is the only other vendor measured.
+
 ### Evaluation results (8 Nov 2026)
 
 The target is at least 7/10 per model. Every score below is one run per scenario, so a difference of about a point may be noise (my estimate). First try is the share of steps accepted without a send-back.
@@ -162,7 +177,7 @@ The target is at least 7/10 per model. Every score below is one run per scenario
 | DeepSeek V4.1 Flash | Sonnet 5.5 | 10 / 10 | 8.1 / 9.1 | Banking 5 / 8 (data model missing), insurance 8.7 / 7.5 | 66% |
 
 - **Cost.** Prompt caching cut one Opus scenario from about $10 to about $4.60. The two cheap models cost about $1 to $2 for four scenarios each, judge included (estimate from token counts).
-- **G3.** Three models pass on the luxury scenarios, but they are not the three D4 named (Opus 5.5, GPT Sol 6.1, Grok 7.1), and Opus ran in English only. D4 also fixed Opus 5.5 as the judge, but the two cheap runs used Sonnet 5.5 to save credit, so their scores are not strictly comparable with the Opus run. On 10 Nov 2026 you accepted G3 as measured; running the D4 set on both luxury scenarios, about $30, moved to the backlog. On 8 Dec 2026 you changed the phase 4 plan's D4 to Haiku 5.5, Sonnet 5 and Sonnet 5.5 through Anthropic's API, with Opus 5.5 as the judge, and G3 runs again on all four scenarios (results to follow).
+- **G3.** Three models pass on the luxury scenarios, but they are not the three D4 named (Opus 5.5, GPT Sol 6.1, Grok 7.1), and Opus ran in English only. D4 also fixed Opus 5.5 as the judge, but the two cheap runs used Sonnet 5.5 to save credit, so their scores are not strictly comparable with the Opus run. On 10 Nov 2026 you accepted G3 as measured; running the D4 set on both luxury scenarios, about $30, moved to the backlog. On 8 Dec 2026 you changed the phase 4 plan's D4 to Haiku 5.5, Sonnet 5 and Sonnet 5.5 through Anthropic's API, with Opus 5.5 as the judge, and G3 ran again on all four scenarios the same day: see the results below.
 - **Send-backs.** Every step sent back in the Opus runs went over a length limit; the briefs now show the limits (#56). The weaker model's send-backs cluster on the data model, integrations and security steps.
 
 ### Remaining
@@ -179,7 +194,7 @@ The target is at least 7/10 per model. Every score below is one run per scenario
 - **Masking is slow on large inputs.** One detector call per string (a repeated short string's answer is kept, #76), on a WebAssembly runtime about three times slower than native, with about 900 MB peak memory. Since #60, tool calls that mask at the same time wait for each other.
 - **The model download needs huggingface.co.** Behind a proxy or a company certificate it needs a setting, or the file placed by hand; the error now says which (#57).
 - **Metadata text is masked on the way out, not when it is stored.** The index keeps it unmasked in the local, git-ignored workspace.
-- **G3 was accepted on models other than the D4 set.** See above; D4 changed on 8 Dec 2026 and the rerun on the new set is in progress. The 0.x baseline was never run.
+- **G3 is measured on Anthropic models only.** D4 changed on 8 Dec 2026 to Haiku 5.5, Sonnet 5 and Sonnet 5.5, all from one vendor and judged by a model of the same vendor, so the goal of satisfying output with any model is shown only by the 8 Nov DeepSeek run. The 0.x baseline was never run.
 - **Some paths are tested with fakes only.** v1 publishing to Confluence and Jira, including draw.io, the matrix page and sub-tasks, has not been tried live.
 - **Host memory is outside our control.** On 9 Nov, Copilot's memory brought facts from another repository into an answer in a clean workspace. Our masking and workspace do not cover what a host remembers.
 - **Hosts.** Claude Code is not tested; Cursor reports its version as "cursor-vscode 1.0.0".
@@ -190,7 +205,7 @@ The target is at least 7/10 per model. Every score below is one run per scenario
 
 | Item | Why it waits | Goes to |
 | --- | --- | --- |
-| G3 on the D4 models | The phase 4 plan's D4 changed on 8 Dec 2026 to Haiku 5.5, Sonnet 5 and Sonnet 5.5 (judge Opus 5.5), paid with your Anthropic key | Running since 8 Dec 2026 |
+| G3 on the D4 models | Done on 8 Dec 2026 on the new D4 set (Haiku 5.5, Sonnet 5, Sonnet 5.5, judge Opus 5.5): all pass | Closed |
 | Eval baseline on 0.x | The eval measures v1 directly now | Dropped with 0.x (#78); compare against the `v0-final` tag if needed |
 | Copilot memory: a README note, an `init` host instruction, a check for untraced claims | You asked to discuss it only, on 9 Nov | Open, your call |
 | Claude Code host check | You test it when ready | Phase 5 |
