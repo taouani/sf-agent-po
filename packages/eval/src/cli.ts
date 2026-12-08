@@ -18,6 +18,8 @@ the output against each scenario's rubric, and writes report.md and results.json
                or through OpenRouter: openrouter:anthropic/<model>,openrouter:x-ai/<model>,
                or through any OpenAI-compatible endpoint (a LiteLLM proxy, a local
                server): compatible:<model as the endpoint names it>
+               An Anthropic model takes a reasoning effort after @:
+               anthropic:claude-opus-5-5@low (low, medium, high, xhigh or max)
   --judge      Judge model (default: the first model)
   --scenarios  Scenario ids, comma-separated (default: all)
   --server     Command that starts the MCP server, split on spaces, or a JSON array

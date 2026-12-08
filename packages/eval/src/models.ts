@@ -58,6 +58,10 @@ export const PROVIDERS = {
 
 export type Provider = keyof typeof PROVIDERS;
 
+/** Reasoning efforts an Anthropic model takes, named after @ in its spec: "anthropic:claude-opus-5-5@low". */
+export const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type AnthropicEffort = (typeof ANTHROPIC_EFFORTS)[number];
+
 /** A guided run submits each step and may be sent back, so it takes many turns. */
 const DEFAULT_MAX_TURNS = 80;
 const MAX_TOKENS = 32_000;
@@ -74,7 +78,17 @@ export function createModel(spec: string, env: NodeJS.ProcessEnv = process.env, 
   const apiKey = env[p.env];
   if (provider === "compatible") return compatibleModel(spec, model, env, fetchImpl);
   if (!apiKey) throw new Error(`${spec} needs the ${p.env} environment variable.`);
-  if (provider === "anthropic") return new AnthropicModel(spec, model, new Anthropic({ apiKey, fetch: fetchImpl }));
+  if (provider === "anthropic") {
+    // "anthropic:claude-opus-5-5@high": the part after @ is the reasoning effort, sent as output_config.effort.
+    const at = model.lastIndexOf("@");
+    const effort = at < 0 ? undefined : model.slice(at + 1);
+    if (effort !== undefined && !(ANTHROPIC_EFFORTS as readonly string[]).includes(effort)) {
+      throw new Error(`Invalid effort "${effort}" in "${spec}". Use one of ${ANTHROPIC_EFFORTS.join(", ")}.`);
+    }
+    const name = at < 0 ? model : model.slice(0, at);
+    if (!name) throw new Error(`Invalid model "${spec}". Use provider:model, with provider one of ${Object.keys(PROVIDERS).join(", ")}.`);
+    return new AnthropicModel(spec, name, new Anthropic({ apiKey, fetch: fetchImpl }), effort as AnthropicEffort | undefined);
+  }
   return new OpenAICompatibleModel(
     spec,
     model,
@@ -173,7 +187,13 @@ export class AnthropicModel implements Model {
     readonly id: string,
     private readonly model: string,
     private readonly client: Anthropic,
+    /** Sent as output_config.effort when set; otherwise the model's own default applies. */
+    private readonly effort?: AnthropicEffort,
   ) {}
+
+  private get effortParam(): { output_config?: { effort: AnthropicEffort } } {
+    return this.effort ? { output_config: { effort: this.effort } } : {};
+  }
 
   async runAgent(prompt: string, specs: ToolSpec[], callTool: CallTool, opts: { maxTurns?: number } = {}): Promise<AgentRun> {
     const tools: Anthropic.Tool[] = specs.map((t) => ({
@@ -188,7 +208,7 @@ export class AnthropicModel implements Model {
       // Streaming keeps long answers (a full design) under HTTP timeouts. The cache marker moves
       // to the end of the conversation at each turn, so each turn reads the turns before it.
       const response = await this.client.messages
-        .stream({ model: this.model, max_tokens: MAX_TOKENS, tools, messages, cache_control: { type: "ephemeral" } })
+        .stream({ model: this.model, max_tokens: MAX_TOKENS, tools, messages, cache_control: { type: "ephemeral" }, ...this.effortParam })
         .finalMessage();
       const read = response.usage.cache_read_input_tokens ?? 0;
       const written = response.usage.cache_creation_input_tokens ?? 0;
@@ -218,7 +238,7 @@ export class AnthropicModel implements Model {
   }
 
   async complete(system: string, prompt: string): Promise<string> {
-    const response = await this.client.messages.stream({ model: this.model, max_tokens: MAX_TOKENS, system, messages: [{ role: "user", content: prompt }] }).finalMessage();
+    const response = await this.client.messages.stream({ model: this.model, max_tokens: MAX_TOKENS, system, messages: [{ role: "user", content: prompt }], ...this.effortParam }).finalMessage();
     return response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
   }
 }

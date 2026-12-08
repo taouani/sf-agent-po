@@ -72,6 +72,34 @@ describe("Anthropic agent loop", () => {
     expect(run).toMatchObject({ inputTokens: 2070, cachedInputTokens: 1000, cacheWriteTokens: 1050 });
   });
 
+  it("sends the effort named after @ to the agent loop and the judge", async () => {
+    const bodies: any[] = [];
+    const fakeFetch = (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string));
+      return sse([{ type: "text", text: "Done." }], "end_turn");
+    }) as typeof fetch;
+    const model = createModel("anthropic:claude-opus-5-5@xhigh", { ANTHROPIC_API_KEY: "k" }, fakeFetch);
+    expect(model.id).toBe("anthropic:claude-opus-5-5@xhigh");
+    await model.runAgent("Draft.", tools, callTool);
+    await model.complete("Judge.", "Score it.");
+    expect(bodies.map((b) => [b.model, b.output_config])).toEqual([
+      ["claude-opus-5-5", { effort: "xhigh" }],
+      ["claude-opus-5-5", { effort: "xhigh" }],
+    ]);
+  });
+
+  it("sends no effort without @, and refuses an unknown one", async () => {
+    const bodies: any[] = [];
+    const fakeFetch = (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string));
+      return sse([{ type: "text", text: "Done." }], "end_turn");
+    }) as typeof fetch;
+    await createModel("anthropic:claude-fable-5-2", { ANTHROPIC_API_KEY: "k" }, fakeFetch).complete("Judge.", "Score it.");
+    expect(bodies[0]).not.toHaveProperty("output_config");
+    expect(() => createModel("anthropic:claude-opus-5-5@huge", { ANTHROPIC_API_KEY: "k" })).toThrow(/Invalid effort "huge".*low, medium, high, xhigh, max/);
+    expect(() => createModel("anthropic:@low", { ANTHROPIC_API_KEY: "k" })).toThrow(/Use provider:model/);
+  });
+
   it("stops at the turn limit", async () => {
     const fakeFetch = (async () => sse([{ type: "tool_use", id: "tu", name: "design_save", input: { title: "x" } }], "tool_use")) as unknown as typeof fetch;
     const model = createModel("anthropic:claude-opus-5-5", { ANTHROPIC_API_KEY: "k" }, fakeFetch);

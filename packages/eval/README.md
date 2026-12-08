@@ -51,6 +51,15 @@ LiteLLM (see its prompt caching docs) to keep the cost down. The address must no
 the key in `OPENAI_COMPATIBLE_API_KEY`. A local model costs nothing, which makes it a free way
 to check a change to a scenario or to the runner before a paid run.
 
+### Reasoning effort
+
+An Anthropic model takes a reasoning effort after `@`, sent as `output_config.effort`:
+`anthropic:claude-opus-5-5@low` (`low`, `medium`, `high`, `xhigh` or `max`). Without it, the
+model's own default applies (`medium` on Opus 5.5 and Haiku 5.5, `high` on the others). The
+effort stays in the model's name in the report, so one model at several efforts reads as
+several models: `--models anthropic:claude-opus-5-5@low,anthropic:claude-opus-5-5@high`. It also
+applies to a judge named that way.
+
 Options: `--judge` (default: the first model), `--scenarios` (ids, default: all), `--server`
 (a command that starts another MCP server, for example an installed release; split on spaces, or a JSON array
 when a path has spaces), `--out` (default `eval-results/<date>`), `--max-turns` (default 80),
