@@ -58,9 +58,19 @@ export const PROVIDERS = {
 
 export type Provider = keyof typeof PROVIDERS;
 
+/** Reasoning efforts an Anthropic model takes, named after @ in its spec: "anthropic:claude-opus-5-5@low". */
+export const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type AnthropicEffort = (typeof ANTHROPIC_EFFORTS)[number];
+
 /** A guided run submits each step and may be sent back, so it takes many turns. */
 const DEFAULT_MAX_TURNS = 80;
 const MAX_TOKENS = 32_000;
+/**
+ * Anthropic's current models always think, and thinking counts toward max_tokens: at a high effort a
+ * turn can think for tens of thousands of tokens before it writes a step's answer. 64,000 leaves room
+ * (only the tokens generated are billed; requests stream, so a long answer does not time out).
+ */
+const ANTHROPIC_MAX_TOKENS = 64_000;
 
 /** Builds a model from "provider:model". Keys come from the provider's usual environment variable. */
 export function createModel(spec: string, env: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch): Model {
@@ -74,7 +84,17 @@ export function createModel(spec: string, env: NodeJS.ProcessEnv = process.env, 
   const apiKey = env[p.env];
   if (provider === "compatible") return compatibleModel(spec, model, env, fetchImpl);
   if (!apiKey) throw new Error(`${spec} needs the ${p.env} environment variable.`);
-  if (provider === "anthropic") return new AnthropicModel(spec, model, new Anthropic({ apiKey, fetch: fetchImpl }));
+  if (provider === "anthropic") {
+    // "anthropic:claude-opus-5-5@high": the part after @ is the reasoning effort, sent as output_config.effort.
+    const at = model.lastIndexOf("@");
+    const effort = at < 0 ? undefined : model.slice(at + 1);
+    if (effort !== undefined && !(ANTHROPIC_EFFORTS as readonly string[]).includes(effort)) {
+      throw new Error(`Invalid effort "${effort}" in "${spec}". Use one of ${ANTHROPIC_EFFORTS.join(", ")}.`);
+    }
+    const name = at < 0 ? model : model.slice(0, at);
+    if (!name) throw new Error(`Invalid model "${spec}". Use provider:model, with provider one of ${Object.keys(PROVIDERS).join(", ")}.`);
+    return new AnthropicModel(spec, name, new Anthropic({ apiKey, fetch: fetchImpl, maxRetries: 6 }), effort as AnthropicEffort | undefined);
+  }
   return new OpenAICompatibleModel(
     spec,
     model,
@@ -173,7 +193,13 @@ export class AnthropicModel implements Model {
     readonly id: string,
     private readonly model: string,
     private readonly client: Anthropic,
+    /** Sent as output_config.effort when set; otherwise the model's own default applies. */
+    private readonly effort?: AnthropicEffort,
   ) {}
+
+  private get effortParam(): { output_config?: { effort: AnthropicEffort } } {
+    return this.effort ? { output_config: { effort: this.effort } } : {};
+  }
 
   async runAgent(prompt: string, specs: ToolSpec[], callTool: CallTool, opts: { maxTurns?: number } = {}): Promise<AgentRun> {
     const tools: Anthropic.Tool[] = specs.map((t) => ({
@@ -188,7 +214,7 @@ export class AnthropicModel implements Model {
       // Streaming keeps long answers (a full design) under HTTP timeouts. The cache marker moves
       // to the end of the conversation at each turn, so each turn reads the turns before it.
       const response = await this.client.messages
-        .stream({ model: this.model, max_tokens: MAX_TOKENS, tools, messages, cache_control: { type: "ephemeral" } })
+        .stream({ model: this.model, max_tokens: ANTHROPIC_MAX_TOKENS, tools, messages, cache_control: { type: "ephemeral" }, ...this.effortParam })
         .finalMessage();
       const read = response.usage.cache_read_input_tokens ?? 0;
       const written = response.usage.cache_creation_input_tokens ?? 0;
@@ -218,7 +244,10 @@ export class AnthropicModel implements Model {
   }
 
   async complete(system: string, prompt: string): Promise<string> {
-    const response = await this.client.messages.stream({ model: this.model, max_tokens: MAX_TOKENS, system, messages: [{ role: "user", content: prompt }] }).finalMessage();
+    const response = await this.client.messages.stream({ model: this.model, max_tokens: ANTHROPIC_MAX_TOKENS, system, messages: [{ role: "user", content: prompt }], ...this.effortParam }).finalMessage();
+    // A cut-off or refused answer is the judge's failure, not the model's under test: say so.
+    if (response.stop_reason === "max_tokens") throw new Error(`${this.id} stopped at its ${ANTHROPIC_MAX_TOKENS}-token limit before finishing its answer.`);
+    if (response.stop_reason === "refusal") throw new Error(`${this.id} declined to answer (refusal${response.stop_details?.category ? `: ${response.stop_details.category}` : ""}).`);
     return response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
   }
 }

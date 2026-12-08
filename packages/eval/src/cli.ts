@@ -18,6 +18,8 @@ the output against each scenario's rubric, and writes report.md and results.json
                or through OpenRouter: openrouter:anthropic/<model>,openrouter:x-ai/<model>,
                or through any OpenAI-compatible endpoint (a LiteLLM proxy, a local
                server): compatible:<model as the endpoint names it>
+               An Anthropic model takes a reasoning effort after @:
+               anthropic:claude-opus-5-5@low (low, medium, high, xhigh or max)
   --judge      Judge model (default: the first model)
   --scenarios  Scenario ids, comma-separated (default: all)
   --server     Command that starts the MCP server, split on spaces, or a JSON array
@@ -65,9 +67,10 @@ async function main(): Promise<number> {
   const scenarios = wanted ? wanted.map((id) => all.find((s) => s.id === id) ?? fail(`Unknown scenario "${id}". Known: ${all.map((s) => s.id).join(", ")}`)) : all;
   const specs = values.models.split(",").map((m) => m.trim());
   const models = specs.map((m) => createModel(m));
-  const judge = values.judge ? createModel(values.judge) : models[0]!;
+  const judgeSpec = values.judge?.trim();
+  const judge = judgeSpec ? createModel(judgeSpec) : models[0]!;
   // After the cheap checks (the spec, the key): this one asks OpenRouter.
-  await checkOpenRouterModels([...specs, ...(values.judge ? [values.judge] : [])]);
+  await checkOpenRouterModels([...specs, ...(judgeSpec ? [judgeSpec] : [])]);
 
   const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
   const [command, ...args] = values.server
