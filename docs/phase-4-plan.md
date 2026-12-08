@@ -211,7 +211,7 @@ The eval moves to the v1 server and runs each workflow through `workflow_start`,
 
 **Two numbers per model, not one.** The rubric score is the gate. The share of steps that pass on the first try shows where weaker models struggle, so I know which brief to improve.
 
-**Models.** I suggest the three models in your goal, through OpenRouter: Opus 5.5, GPT Sol 6.1 and Grok 7.1. The judge stays the same model for every run, so scores stay comparable (decision D4).
+**Models.** I suggest the three models in your goal, through OpenRouter: Opus 5.5, GPT Sol 6.1 and Grok 7.1. The judge stays the same model for every run, so scores stay comparable (decision D4). On 8 Dec 2026 you changed D4 to three low-cost Anthropic models (Haiku 5.5, Sonnet 5 and Sonnet 5.5), called with your Anthropic key, with Opus 5.5 still the fixed judge. Haiku 4.5, the second cheapest, was dropped the same day for its 200K context (the others have 1M), which a long run could fill; Sonnet 5, the next cheapest, replaces it. Each model runs at its API defaults for thinking.
 
 **Cost.** I don't know it yet. I'll run one scenario on one model first, report what it cost, then ask before the full run. The 0.x baseline runs once, with the same settings, as the comparison point.
 
@@ -254,7 +254,7 @@ Seven decisions shape the build. I recommended an option for each, and the last 
 | D1 | Do you confirm the requirement list before the design starts? | (a) Yes, on the approval page; (b) No, the model's list is used as is | (a): every later check leans on the list, and a wrong list wastes the whole run | (a) |
 | D2 | How big is a design step? | (a) One step per section, about 11 steps; (b) Four grouped steps | (a): small steps are what weaker models handle; I'll measure the extra tool calls in the eval | (a) |
 | D3 | Which draw.io variant rendered on your site in the host-kit check? | A (no extension), B (`.drawio`), or neither | Your answer from the check; if you did not run that part, I send you the one command again | Both A and B rendered with the draw.io macro; PR 7 uses B |
-| D4 | Which models and judge for G3? | Opus 5.5, GPT Sol 6.1 and Grok 7.1 through OpenRouter; judge fixed | These three, with Opus 5.5 as the fixed judge, and a sample of verdicts checked by a second judge to spot bias | As recommended |
+| D4 | Which models and judge for G3? | Opus 5.5, GPT Sol 6.1 and Grok 7.1 through OpenRouter; judge fixed | These three, with Opus 5.5 as the fixed judge, and a sample of verdicts checked by a second judge to spot bias | As recommended. Changed on 8 Dec 2026: three low-cost Anthropic models, Haiku 5.5, Sonnet 5 and Sonnet 5.5, through Anthropic's API (your key is Anthropic only); Opus 5.5 stays the fixed judge. The second-judge sample is dropped for this rerun: the only other Anthropic judge, Sonnet 5.5, is one of the models scored |
 | D5 | When does `design_save` (free Markdown) go? | (a) With the old server in phase 5; (b) Now, in PR 10 | (a): current users keep a way to save until the guided workflow is proven | (a) |
 | D6 | Cut the tool count toward DE3's 12? | (a) Only if the eval shows wrong tool choices; (b) Now | (a): merging tools now changes host files twice | (a) |
 | D7 | How fine are Jira sub-tasks? | (a) One per component change; (b) One per layer: data, automation, UI, tests | (a): each one maps to a design part and can be checked | (a) |
