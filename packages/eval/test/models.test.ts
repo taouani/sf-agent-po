@@ -88,6 +88,14 @@ describe("Anthropic agent loop", () => {
     ]);
   });
 
+  it("says when the judge's answer was cut off or refused", async () => {
+    const answers = [sse([{ type: "text", text: "[{" }], "max_tokens"), sse([], "refusal")];
+    const fakeFetch = (async () => answers.shift()!) as unknown as typeof fetch;
+    const judge = createModel("anthropic:claude-fable-5-2", { ANTHROPIC_API_KEY: "k" }, fakeFetch);
+    await expect(judge.complete("Judge.", "Score it.")).rejects.toThrow(/stopped at its 64000-token limit/);
+    await expect(judge.complete("Judge.", "Score it.")).rejects.toThrow(/declined to answer/);
+  });
+
   it("sends no effort without @, and refuses an unknown one", async () => {
     const bodies: any[] = [];
     const fakeFetch = (async (_url: string, init: RequestInit) => {

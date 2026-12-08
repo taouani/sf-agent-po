@@ -58,7 +58,9 @@ An Anthropic model takes a reasoning effort after `@`, sent as `output_config.ef
 model's own default applies (`medium` on Opus 5.5 and Haiku 5.5, `high` on the others). The
 effort stays in the model's name in the report, so one model at several efforts reads as
 several models: `--models anthropic:claude-opus-5-5@low,anthropic:claude-opus-5-5@high`. It also
-applies to a judge named that way.
+applies to a judge named that way. The model must support the effort named (Haiku 4.5 takes none, and Opus 4.6
+and Sonnet 4.6 have no `xhigh`); the API refuses it otherwise. Anthropic models get 64,000 output
+tokens, since their thinking counts toward the limit, and the client retries a rate-limited call up to 6 times.
 
 Options: `--judge` (default: the first model), `--scenarios` (ids, default: all), `--server`
 (a command that starts another MCP server, for example an installed release; split on spaces, or a JSON array
