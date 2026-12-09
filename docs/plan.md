@@ -153,7 +153,7 @@ Phases 0 to 4 are built and merged (PRs #6 to #60). Phase 4 finished on 8 Nov 20
 
 ### Evaluation results (9 Dec 2026, Opus 5.5 by reasoning effort)
 
-Opus 5.5 at four reasoning efforts (the `@effort` model suffix, #118), on all four scenarios, judged by Fable 5.2, started on 8 Dec 2026 ([low](https://github.com/taouani/sf-agent-po/actions/runs/48191429088), [medium](https://github.com/taouani/sf-agent-po/actions/runs/48191432150), [high](https://github.com/taouani/sf-agent-po/actions/runs/48191435215), [xhigh](https://github.com/taouani/sf-agent-po/actions/runs/48191438237)). Every task ended normally.
+Opus 5.5 at four reasoning efforts (the `@effort` model suffix, #118), on all four scenarios, judged by Fable 5.2, started on 8 Dec 2026 ([low](https://github.com/taouani/sf-agent-po/actions/runs/48191429088), [medium](https://github.com/taouani/sf-agent-po/actions/runs/48191432150), [high](https://github.com/taouani/sf-agent-po/actions/runs/48191435215), [xhigh](https://github.com/taouani/sf-agent-po/actions/runs/48191438237)). Server next.20, through Anthropic's API. Every task ended normally. Run times are whole workflow runs, setup included.
 
 | Effort | Mean | First try | Banking design / backlog | Insurance design / backlog | Luxury FR design / backlog | Luxury EN design / backlog | Turns | Run time | Model cost |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -163,8 +163,8 @@ Opus 5.5 at four reasoning efforts (the `@effort` model suffix, #118), on all fo
 | xhigh | 9.8 | 82% | 9 / 10 | 10 / 10 | 10 / 9.1 | 10 / 10 | 173 | 122 min | about $31 |
 
 - **Effort buys little past medium.** Low already scores 9.3, every task at 8.8 or more. Medium adds 0.4 for about $6 more; high and xhigh add 0.1 at about 1.4 and 2.2 times medium's cost, a difference within one run's noise.
-- **First try falls as effort rises** (99% to 82%): at higher effort the model writes longer answers: 12 of xhigh's 18 send-backs are length limits (integration and impact fields above all), against 1 send-back in all of low's run. Each is fixed on the next try.
-- **Cost** is the model's only, estimated from the token counts at list prices; the Fable 5.2 judge comes on top (eight calls per run).
+- **First try falls as effort rises** (99% to 82%), because the model writes longer answers. At least 9 of xhigh's 14 send-backs hit a length limit (integration mechanisms above all, then the solution's org strategy); low's run had one send-back, for a naming rule. Every step was accepted in the end, all but two at the next try.
+- **Cost** covers the model only, estimated from the token counts at list prices; the Fable 5.2 judge comes on top (eight calls per run).
 - **Not comparable with the other tables**, which used other judges (Opus 5.5 on 8 Dec, Sonnet 5.5 or Opus 5.5 on 8 Nov).
 
 ### Evaluation results (8 Dec 2026, the new D4 set)
