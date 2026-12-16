@@ -46,6 +46,7 @@ export {
   designCoverage,
   buildSequence,
   buildOrderTable,
+  backlogDiagrams,
   inBuildOrder,
   MISSING_DEPENDENCY,
   orderFindings,

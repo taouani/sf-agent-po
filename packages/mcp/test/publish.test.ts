@@ -366,6 +366,30 @@ describe("draw.io diagrams", () => {
     "```mermaid diagram=data-model\nerDiagram\n  Account ||--|{ VIP_Flag__c : \"Account__c\"\n```",
   ].join("\n\n");
 
+  it("attaches a backlog's build order diagram as a draw.io file, with the real values", async () => {
+    const { call, contexts, confluence } = await connect();
+    const s = (id: string, more: Record<string, unknown> = {}) => ({
+      id,
+      type: "story" as const,
+      summary: `Story ${id} for [PERSON_1]`,
+      persona: "Renewals agent",
+      want: "the letter",
+      benefit: "clients renew",
+      acceptanceCriteria: [{ given: "a policy", when: "it ends", then: "a letter is sent" }],
+      layer: "automation" as const,
+      ...more,
+    });
+    const doc = saveBacklog(contexts, "acme", {
+      title: "VIP backlog",
+      epics: [{ id: "E1", summary: "VIP flag", outcome: "VIP clients get priority", stories: [s("S2", { dependsOn: ["S1"] }), s("S1", { layer: "data-model" }), s("S3")] }],
+    });
+    expect(doc.content).toMatch(/## Build order\n\n\| # \| Story/);
+    expect(doc.content).toContain('```mermaid diagram=build-order\nflowchart LR\n  n1[("S1 Story S1 for [PERSON_1]")]\n  n2["S2 Story S2 for [PERSON_1]"]\n  n1 --> n2\n```');
+    const r = await call("confluence_publish", { context: "acme", artifactId: doc.id, spaceKey: "ENG" });
+    expect(r.text).toContain("Its 1 diagram(s) are attached as draw.io files.");
+    expect(confluence.writes[0]!.storage).toContain('<ac:parameter ac:name="diagramName">build-order.drawio</ac:parameter>');
+  });
+
   it("attaches each diagram of a workflow design as a draw.io file with the real values, and shows it with the draw.io macro", async () => {
     const { call, contexts, seen, confluence } = await connect();
     const doc = saveArtifact(contexts, "acme", { kind: "design", title: "VIP flag for [PERSON_1]", content, artifactType: "high-level", extra: { design: hld } });

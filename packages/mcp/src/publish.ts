@@ -9,6 +9,7 @@ import type { ContextRepository, FeedbackRepository, Masker, RequirementReposito
 import { z } from "zod";
 import { requestDigest, type PublishRequest } from "./approval/server.js";
 import { type Artifact, type ArtifactMeta, getArtifact, type KeyedLock, pageLink, saveArtifact, updateArtifactMeta } from "./artifacts.js";
+import { backlogDiagrams, type Backlog } from "./backlog.js";
 import { highLevelDiagrams, oneLine } from "./design/render.js";
 import type { HighLevelDesign } from "./design/schema.js";
 import type { Reviewer } from "./inputs.js";
@@ -204,7 +205,14 @@ export function registerPublishTools(server: McpServer, kit: PublishKit): void {
           const body = masker.unmask(context, content);
           const mode = args.diagrams ?? (contexts.get(context)?.settings.confluenceDiagrams === "mermaid" ? "mermaid" : "drawio");
           // The diagrams go as draw.io files: their labels come from the design, with the real values put in.
-          const graphs = !decisions && mode === "drawio" && doc.metadata.design && doc.metadata.artifactType !== "detailed" ? highLevelDiagrams(doc.metadata.design as HighLevelDesign) : {};
+          const graphs =
+            decisions || mode !== "drawio"
+              ? {}
+              : doc.metadata.design && doc.metadata.artifactType !== "detailed"
+                ? highLevelDiagrams(doc.metadata.design as HighLevelDesign)
+                : doc.kind === "backlog" && doc.metadata.backlog
+                  ? backlogDiagrams(doc.metadata.backlog as Backlog)
+                  : {};
           const files = diagramNames(content)
             .filter((name) => Object.hasOwn(graphs, name))
             .map((name) => {

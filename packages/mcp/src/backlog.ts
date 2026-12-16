@@ -8,7 +8,8 @@ import { z } from "zod";
 import { BUILD_LAYERS, type LayerId } from "./agents/build-order.js";
 import { hash, saveArtifact, type Artifact } from "./artifacts.js";
 import { checkRules, languageFinding, type OutputLanguage } from "./checks.js";
-import { table } from "./design/render.js";
+import { label, table } from "./design/render.js";
+import type { DiagramGraph } from "@sf-agent-po/connectors";
 
 const localId = z
   .string()
@@ -296,7 +297,11 @@ const PRIORITY_LABEL: Record<(typeof PRIORITIES)[number], string> = { must: "Mus
 export function backlogToMarkdown(backlog: Backlog): string {
   const out: string[] = [`# ${backlog.title}`, ""];
   if (backlog.summary) out.push(backlog.summary, "");
-  if (backlog.sequence?.length) out.push("## Build order", "", buildOrderTable(backlog), "");
+  if (backlog.sequence?.length) {
+    out.push("## Build order", "", buildOrderTable(backlog), "");
+    const graph = backlogDiagrams(backlog)["build-order"];
+    if (graph) out.push("What each story waits for, from left to right:", "", mermaidFlow(graph, "build-order"), "");
+  }
   for (const epic of backlog.epics) {
     out.push(`## ${epic.id}: ${epic.summary}`, "", `**Outcome:** ${epic.outcome}`, "");
     if (epic.priority) out.push(`**Priority:** ${PRIORITY_LABEL[epic.priority]}`, "");
@@ -333,6 +338,41 @@ export function backlogToMarkdown(backlog: Backlog): string {
   }
   if (backlog.gaps?.length) out.push("## Requirements not delivered", ...backlog.gaps.map((g) => `- ${g.requirementId}: ${g.reason}`), "");
   return out.join("\n").trimEnd() + "\n";
+}
+
+/** Above this many stories, the build order diagram would be too wide to read: the table stays. */
+export const MAX_DIAGRAM_STORIES = 60;
+
+/**
+ * The backlog's diagrams by the name its Mermaid blocks carry: "build-order", the stories in
+ * sequence with an arrow from each to the stories that wait for it, laid out from left to right.
+ * Only the stories with a dependency, either way, are drawn.
+ */
+export function backlogDiagrams(backlog: Backlog): Record<string, DiagramGraph> {
+  const where = new Map(allStories(backlog).map(({ story }) => [story.id, story]));
+  const sequence = (backlog.sequence ?? []).filter((id) => where.has(id));
+  const inSequence = new Set(sequence);
+  const edges = sequence.flatMap((id) => dependencyIds(where.get(id)!).filter((d) => inSequence.has(d) && d !== id).map((d) => ({ from: d, to: id })));
+  const linked = new Set(edges.flatMap((e) => [e.from, e.to]));
+  const nodes = sequence.filter((id) => linked.has(id));
+  if (!edges.length || nodes.length > MAX_DIAGRAM_STORIES) return {};
+  return {
+    "build-order": {
+      nodes: nodes.map((id) => {
+        const s = where.get(id)!;
+        return { id, label: `${id} ${s.summary}`, kind: s.layer === "data-model" || s.layer === "data-migration" ? ("data" as const) : ("salesforce" as const) };
+      }),
+      edges,
+    },
+  };
+}
+
+/** A diagram as a Mermaid flowchart, its block named so the Confluence page can show it with draw.io. */
+function mermaidFlow(graph: DiagramGraph, name: string): string {
+  const ids = new Map(graph.nodes.map((n, i) => [n.id, `n${i + 1}`]));
+  const lines = ["flowchart LR", ...graph.nodes.map((n) => `  ${ids.get(n.id)}${n.kind === "data" ? "[(" : "["}${label(n.label)}${n.kind === "data" ? ")]" : "]"}`)];
+  for (const e of graph.edges) lines.push(`  ${ids.get(e.from)} --> ${ids.get(e.to)}`);
+  return `\`\`\`mermaid diagram=${name}\n${lines.join("\n")}\n\`\`\``;
 }
 
 /** The stories in build order: what is built when, and what each one waits for. */
