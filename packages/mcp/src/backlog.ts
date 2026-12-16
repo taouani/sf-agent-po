@@ -710,7 +710,15 @@ export function storyDescription(story: Story, backlog: Backlog, sourceTitles: M
   });
   if (story.nonFunctional?.length) content.push(heading("Non-functional requirements"), bullets(story.nonFunctional));
   if (story.technicalNotes) content.push(heading("Technical notes"), para(txt(story.technicalNotes)));
+  // What the build order says, for a story written with it: a backlog saved before keeps its descriptions, so its issues are not all updated.
+  const deps = dependencyIds(story);
+  if (story.layer || deps.some((id) => dependencyReason(story, id))) {
+    if (deps.length) content.push(heading("Waits for"), bullets(deps.map((id) => dependencyLine(backlog, story, id))));
+    if (story.builds?.length) content.push(heading("Builds"), bullets(story.builds));
+    if (story.uses?.length) content.push(heading("Uses"), bullets(story.uses));
+  }
   const facts = [
+    story.layer ? `Layer: ${layerName(story.layer)}` : "",
     story.storyPoints ? `Story points: ${story.storyPoints}` : "",
     story.priority ? `Priority: ${story.priority}` : "",
     story.requirementIds?.length ? `Requirements: ${story.requirementIds.join(", ")}` : "",

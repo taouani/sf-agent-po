@@ -123,7 +123,7 @@ interface PlannedItem {
 }
 
 /** Labels the publisher sets itself; replaced on every update. */
-const MANAGED_LABEL = /^(sf-agent-po|spike|moscow-.+)$/;
+const MANAGED_LABEL = /^(sf-agent-po|spike|moscow-.+|layer-.+)$/;
 
 /** On update, keeps labels added in Jira and replaces the ones this backlog set before. */
 export function mergeLabels(current: string[], previous: string[] | undefined, ours: string[]): string[] {
@@ -146,8 +146,34 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 /** The labels publishing sets on an epic or story. */
+/**
+ * The order issues are written in: the epics, then the stories in build order (the backlog's
+ * sequence), each followed by its sub-tasks. Jira ranks a new issue last, so a first publish puts
+ * the stories on the board in build order; issues already there keep the rank the team gave them.
+ * A backlog with no sequence keeps the order it has.
+ */
+export function writeOrder<T extends { id: string; level: PlannedItem["level"]; parentId?: string }>(items: readonly T[], backlog: Pick<Backlog, "sequence">): T[] {
+  if (!backlog.sequence?.length) return [...items];
+  const at = new Map(backlog.sequence.map((id, i) => [id, i]));
+  // Epics first; then each story at its place in the sequence, its sub-tasks right after it; ties as listed.
+  const key = (x: T, i: number): number[] => {
+    if (x.level === "epic") return [0, 0, 0, i];
+    const story = x.level === "subtask" ? (x.parentId ?? "") : x.id;
+    return [1, at.get(story) ?? Number.MAX_SAFE_INTEGER, x.level === "subtask" ? 1 : 0, i];
+  };
+  const compare = (a: number[], b: number[]) => {
+    for (let n = 0; n < a.length; n++) if (a[n] !== b[n]) return a[n]! - b[n]!;
+    return 0;
+  };
+  return items
+    .map((x, i) => ({ x, k: key(x, i) }))
+    .sort((a, b) => compare(a.k, b.k))
+    .map(({ x }) => x);
+}
+
 /** A story's labels in Jira: a spike and an enabler also carry their type. */
-export const storyLabels = (story: Story): string[] => labelsFor(story, story.type === "spike" || story.type === "enabler" ? [story.type] : []);
+export const storyLabels = (story: Story): string[] =>
+  labelsFor(story, [...(story.type === "spike" || story.type === "enabler" ? [story.type] : []), ...(story.layer ? [`layer-${story.layer}`] : [])]);
 
 export const labelsFor = (item: Epic | Story, extra: string[] = []) => [...new Set(["sf-agent-po", ...(item.labels ?? []), ...(item.priority ? [`moscow-${item.priority}`] : []), ...extra])];
 
@@ -852,7 +878,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
           }
         };
 
-        for (const item of items) {
+        for (const item of writeOrder(items, backlog)) {
           if (item.action === "unchanged" || item.action === "skip") continue;
           const w = written.get(item.id)!;
           const parentKey = item.level === "subtask" ? mapping.items[item.parentId!]?.key : item.epicId ? mapping.items[item.epicId]?.key : undefined;
