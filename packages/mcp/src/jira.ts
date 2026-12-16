@@ -123,7 +123,7 @@ interface PlannedItem {
 }
 
 /** Labels the publisher sets itself; replaced on every update. */
-const MANAGED_LABEL = /^(sf-agent-po|spike|enabler|moscow-.+)$/;
+const MANAGED_LABEL = /^(sf-agent-po|spike|moscow-.+)$/;
 
 /** On update, keeps labels added in Jira and replaces the ones this backlog set before. */
 export function mergeLabels(current: string[], previous: string[] | undefined, ours: string[]): string[] {
@@ -146,6 +146,9 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 /** The labels publishing sets on an epic or story. */
+/** A story's labels in Jira: a spike and an enabler also carry their type. */
+export const storyLabels = (story: Story): string[] => labelsFor(story, story.type === "spike" || story.type === "enabler" ? [story.type] : []);
+
 export const labelsFor = (item: Epic | Story, extra: string[] = []) => [...new Set(["sf-agent-po", ...(item.labels ?? []), ...(item.priority ? [`moscow-${item.priority}`] : []), ...extra])];
 
 /** A story's fields as publishing sends them, masked. */
@@ -312,7 +315,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
       for (const story of epic.stories) {
         const skipReason = epicSkipped ? `its epic ${epic.id} is won't have` : story.priority === "wont" ? "won't have" : undefined;
         const fields = storyFields(story, backlog, titles, args.storyPointsField);
-        add(story, "story", skipReason, fields, labelsFor(story, story.type === "spike" || story.type === "enabler" ? [story.type] : []), epic.id);
+        add(story, "story", skipReason, fields, storyLabels(story), epic.id);
       }
     }
 

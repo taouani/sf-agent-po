@@ -5,7 +5,7 @@
 
 import type { ContextRepository, Masker, Requirement, SourceDocument } from "@sf-agent-po/core";
 import { z } from "zod";
-import { BUILD_LAYERS } from "./agents/build-order.js";
+import { BUILD_LAYERS, type LayerId } from "./agents/build-order.js";
 import { hash, saveArtifact, type Artifact } from "./artifacts.js";
 import { checkRules, languageFinding, type OutputLanguage } from "./checks.js";
 
@@ -34,7 +34,7 @@ const labels = z.array(z.string().regex(/^\S+$/, "Jira labels cannot contain spa
 export const PRIORITIES = ["must", "should", "could", "wont"] as const;
 
 /** The Salesforce build order's layers, by id (agents/build-order.ts). */
-export const LAYERS = BUILD_LAYERS.map((l) => l.id) as [string, ...string[]];
+export const LAYERS = BUILD_LAYERS.map((l) => l.id) as [LayerId, ...LayerId[]];
 
 /** A metadata component a story builds or uses: its API name, or the id the high-level design gives it. */
 const componentRefs = z
@@ -42,10 +42,16 @@ const componentRefs = z
   .max(40)
   .optional();
 
-/** A story this one depends on: its id, or its id and why. */
+/**
+ * A story this one depends on: its id and why, or its id alone. The object comes first: an
+ * answer's object with a missing reason is then told so, not that it should be a string.
+ */
 export const dependencySchema = z.union([
+  z.strictObject({
+    id: localId,
+    reason: z.string({ message: "give why the story waits for it" }).min(3).max(300).describe('Why, e.g. "creates Renewal_Date__c".'),
+  }),
   localId,
-  z.object({ id: localId, reason: z.string().min(3).max(300).describe('Why, e.g. "creates Renewal_Date__c".') }),
 ]);
 export type Dependency = z.infer<typeof dependencySchema>;
 

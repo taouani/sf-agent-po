@@ -418,8 +418,10 @@ describe("workflow tools", () => {
     const stale = runs.open("renewals", "po_backlog")!;
     // A story may depend on one of an epic not written yet, until the last epic.
     // In a run, every story gives its layer.
-    const noLayer = await submit("stories", { epicId: "E1", stories: [story("S1", { layer: undefined })] });
+    // A dependency object with no reason is told so, not that it should be an id.
+    const noLayer = await submit("stories", { epicId: "E1", stories: [story("S1", { layer: undefined }), story("S2", { dependsOn: [{ id: "S1" }] })] });
     expect(noLayer.text).toMatch(/layer[^\n]*give the story's layer: one of data-model, security, automation/);
+    expect(noLayer.text).toMatch(/dependsOn[^\n]*give why the story waits for it/);
     // A story listed before one of the same epic it depends on is a warning.
     const next = await submit("stories", {
       epicId: "E1",

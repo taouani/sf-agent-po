@@ -3,8 +3,11 @@
 // before the components it needs: the data model first, then access, then the logic, then what
 // users see, and the transition last.
 
+export const LAYER_IDS = ["data-model", "security", "automation", "ui", "integration", "reporting", "data-migration", "go-live"] as const;
+export type LayerId = (typeof LAYER_IDS)[number];
+
 export interface BuildLayer {
-  id: string;
+  id: LayerId;
   name: string;
   /** What the layer holds, as the agent reads it. */
   holds: string;
