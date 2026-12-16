@@ -12,6 +12,8 @@ import {
   type Backlog,
   checkBacklog,
   coverageFindings,
+  dependencyIds,
+  LAYERS,
   type Epic,
   epicSchema,
   type Finding,
@@ -47,7 +49,17 @@ const epicHead = z.strictObject((({ stories: _, ...rest }) => rest)(epicSchema.s
 const epicsAnswer = z.strictObject({ epics: z.array(epicHead).min(1).max(30) });
 const storiesAnswer = z.strictObject({
   epicId: epicSchema.shape.id,
-  stories: z.array(z.strictObject({ ...storySchema.shape, acceptanceCriteria: z.array(z.strictObject(storySchema.shape.acceptanceCriteria.element.shape)).min(1) })).min(1).max(30),
+  stories: z
+    .array(
+      z.strictObject({
+        ...storySchema.shape,
+        // In a workflow run, every story says where it stands in the build order.
+        layer: z.enum(LAYERS, { message: `give the story's layer: one of ${LAYERS.join(", ")}` }),
+        acceptanceCriteria: z.array(z.strictObject(storySchema.shape.acceptanceCriteria.element.shape)).min(1),
+      }),
+    )
+    .min(1)
+    .max(30),
 });
 
 type EpicsAnswer = { epics: EpicHead[] };
@@ -138,7 +150,7 @@ function undelivered(epic: EpicHead, stories: readonly Story[]): Finding[] {
 function outOfOrder(stories: readonly Story[]): Finding[] {
   const at = new Map(stories.map((x, i) => [x.id, i]));
   return stories.flatMap((x, i) =>
-    [...new Set(x.dependsOn ?? [])]
+    dependencyIds(x)
       .filter((dep) => (at.get(dep) ?? -1) > i)
       .map((dep) => ({ level: "warning" as const, where: x.id, message: `${x.id} depends on ${dep}, which is listed after it: list the epic's stories in build order, each after the stories it depends on.` })),
   );
@@ -151,8 +163,8 @@ export const epicsStep: StepDefinition<EpicsAnswer> = {
   id: "epics",
   title: "Epics",
   shape:
-    '{"epics": [{"id": "E1", "summary": "Renewal letters", "outcome": "the business outcome", "successMetrics": ["..."], "scopeNotes": "in and out of scope",\n' +
-    '  "priority": "must" | "should" | "could" | "wont", "requirementIds": ["R1"], "sourceIds": ["doc-..."], "jiraKey": "PORT-12 (only to revise an existing issue)"}]}',
+    '{"epics": [{"id": "E2", "summary": "Renewal letters", "outcome": "the business outcome", "successMetrics": ["..."], "scopeNotes": "in and out of scope",\n' +
+    '  "priority": "must" | "should" | "could" | "wont", "dependsOn": ["E1 (the epics listed before it whose stories it needs)"], "requirementIds": ["R1"], "sourceIds": ["doc-..."], "jiraKey": "PORT-12 (only to revise an existing issue)"}]}',
   schema: epicsAnswer as z.ZodType<EpicsAnswer>,
   brief(s) {
     const confirmed = confirmedOf(s);
@@ -190,9 +202,9 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
   id: "stories",
   title: "Stories and acceptance criteria",
   shape:
-    '{"epicId": "E1", "stories": [{"id": "S1", "type": "story" | "spike", "summary": "...", "persona": "Renewals agent", "want": "...", "benefit": "...",\n' +
-    '  "acceptanceCriteria": [{"given": "...", "when": "...", "then": "..."}], "nonFunctional": ["..."], "technicalNotes": "pointers to the design",\n' +
-    '  "priority": "must" | "should" | "could" | "wont", "storyPoints": 3, "labels": ["..."], "dependsOn": ["S2"], "requirementIds": ["R1"], "sourceIds": ["doc-..."], "jiraKey": "PORT-13 (only to revise an existing issue)"}]}',
+    `{"epicId": "E1", "stories": [{"id": "S1", "type": "story" | "spike" | "enabler", "layer": ${LAYERS.map((l) => `"${l}"`).join(" | ")}, "summary": "...", "persona": "Renewals agent", "want": "...", "benefit": "...",\n` +
+    '  "builds": ["Policy__c.Renewal_Date__c"], "uses": ["Policy__c"], "acceptanceCriteria": [{"given": "...", "when": "...", "then": "..."}], "nonFunctional": ["..."], "technicalNotes": "pointers to the design",\n' +
+    '  "priority": "must" | "should" | "could" | "wont", "storyPoints": 3, "labels": ["..."], "dependsOn": [{"id": "S2", "reason": "creates Renewal_Date__c"}], "requirementIds": ["R1"], "sourceIds": ["doc-..."], "jiraKey": "PORT-13 (only to revise an existing issue)"}]}',
   schema: storiesAnswer as z.ZodType<StoriesAnswer>,
   brief(s) {
     const epics = epicsOf(s.run);
@@ -208,11 +220,11 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
       `Write the stories of epic ${next.id}, "${next.summary}", with their acceptance criteria. Outcome: ${next.outcome}${next.scopeNotes ? `\nScope: ${next.scopeNotes}` : ""}`,
       cited.length ? `Requirements this epic cites (each should be delivered by at least one of its stories):\n${requirementsToText(cited)}` : "This epic cites no requirement.",
       done.length
-        ? `Stories written so far, in build order (a story of this epic that uses what one of them builds depends on it; submit an epic again, with its epicId, to revise it before the last epic is written):\n${done.map((e) => `- ${e.id}: ${written[e.id]!.map((x) => `${x.id} ${x.summary}`).join("; ")}`).join("\n")}`
+        ? `Stories written so far, in build order (a story of this epic that uses what one of them builds depends on it; submit an epic again, with its epicId, to revise it before the last epic is written):\n${done.map((e) => `- ${e.id}: ${written[e.id]!.map((x) => `${x.id} ${x.summary}${x.builds?.length ? ` (builds ${x.builds.join(", ")})` : ""}`).join("; ")}`).join("\n")}`
         : "No story is written yet.",
       [
         "Submit one epic at a time, in the order of the epics. Story ids must be unique across the backlog.",
-        "List this epic's stories in build order, each after the stories it depends on, and give the reason of each dependency in the technical notes.",
+        "List this epic's stories in build order, each after the stories it depends on, each dependency with its reason.",
         "A story may depend on a story of an epic not written yet, though it should be rare: it means the epics are out of build order. It is a warning until the last epic is written, when every dependency must name a story of the backlog.",
       ].join(" "),
       ...(later.length ? [`Epics after this one: ${later.map((e) => e.id).join(", ")}.`] : ["This is the last epic: the step passes once its stories pass."]),

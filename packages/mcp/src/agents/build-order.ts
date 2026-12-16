@@ -22,4 +22,4 @@ export const BUILD_LAYERS: readonly BuildLayer[] = [
 ];
 
 /** The build order as one line of the backlog practices. */
-export const BUILD_ORDER_PRACTICE = `- **Salesforce build order.** Build in layers, each standing on the ones before it: ${BUILD_LAYERS.map((l, i) => `${i + 1}. ${l.name} (${l.holds})`).join("; ")}. A story never comes before the stories that build what it needs: the fields before the flow that sets them, the permission set before the page that shows them. User interface, integrations and reporting can run side by side once the logic they use is built.`;
+export const BUILD_ORDER_PRACTICE = `- **Salesforce build order.** Build in layers, each standing on the ones before it: ${BUILD_LAYERS.map((l, i) => `${i + 1}. ${l.name} ("${l.id}": ${l.holds})`).join("; ")}. Give each story the layer it builds in. A story never comes before the stories that build what it needs: the fields before the flow that sets them, the permission set before the page that shows them. User interface, integrations and reporting can run side by side once the logic they use is built.`;

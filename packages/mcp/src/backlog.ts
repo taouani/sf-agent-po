@@ -5,6 +5,7 @@
 
 import type { ContextRepository, Masker, Requirement, SourceDocument } from "@sf-agent-po/core";
 import { z } from "zod";
+import { BUILD_LAYERS } from "./agents/build-order.js";
 import { hash, saveArtifact, type Artifact } from "./artifacts.js";
 import { checkRules, languageFinding, type OutputLanguage } from "./checks.js";
 
@@ -32,6 +33,22 @@ const labels = z.array(z.string().regex(/^\S+$/, "Jira labels cannot contain spa
 
 export const PRIORITIES = ["must", "should", "could", "wont"] as const;
 
+/** The Salesforce build order's layers, by id (agents/build-order.ts). */
+export const LAYERS = BUILD_LAYERS.map((l) => l.id) as [string, ...string[]];
+
+/** A metadata component a story builds or uses: its API name, or the id the high-level design gives it. */
+const componentRefs = z
+  .array(z.string().trim().min(1).max(200))
+  .max(40)
+  .optional();
+
+/** A story this one depends on: its id, or its id and why. */
+export const dependencySchema = z.union([
+  localId,
+  z.object({ id: localId, reason: z.string().min(3).max(300).describe('Why, e.g. "creates Renewal_Date__c".') }),
+]);
+export type Dependency = z.infer<typeof dependencySchema>;
+
 export const acceptanceCriterionSchema = z.object({
   given: z.string().min(1),
   when: z.string().min(1),
@@ -40,7 +57,11 @@ export const acceptanceCriterionSchema = z.object({
 
 export const storySchema = z.object({
   id: localId,
-  type: z.enum(["story", "spike"]).default("story").describe("A spike is a time-boxed investigation that answers an open question."),
+  type: z
+    .enum(["story", "spike", "enabler"])
+    .default("story")
+    .describe("A spike is a time-boxed investigation that answers an open question. An enabler builds what other stories need (an object and its fields, a permission set group), with no end-user value of its own."),
+  layer: z.enum(LAYERS).optional().describe(`The layer of the Salesforce build order the story builds in: ${LAYERS.join(", ")}.`),
   summary: z.string().min(5).max(255),
   persona: z.string().min(2).describe('Who benefits, e.g. "Renewals agent" or "Policyholder".'),
   want: z.string().min(3).describe('The "I want" part of the story.'),
@@ -51,7 +72,12 @@ export const storySchema = z.object({
   priority: z.enum(PRIORITIES).optional().describe("MoSCoW priority."),
   storyPoints: z.number().int().positive().optional(),
   labels,
-  dependsOn: z.array(localId).optional().describe("Ids of stories that must be done first, because they build what this story uses. Give the reason of each in technicalNotes."),
+  builds: componentRefs.describe('Components the story creates or changes, by API name ("Policy__c.Renewal_Date__c", "Policy_Renewal") or design id ("A1").'),
+  uses: componentRefs.describe("Components the story relies on and does not change, named as in builds."),
+  dependsOn: z
+    .array(dependencySchema)
+    .optional()
+    .describe('Stories that must be done first, because they build what this story uses: "S3", or {"id": "S3", "reason": "creates Renewal_Date__c"}.'),
   requirementIds: requirementIds.describe("Ids of the confirmed requirements this story delivers, such as R1."),
   sourceIds: sourceIds.describe("Context document ids this story comes from."),
   jiraKey,
@@ -77,6 +103,7 @@ export const epicSchema = z.object({
   scopeNotes: z.string().optional().describe("What is in and out of scope."),
   priority: z.enum(PRIORITIES).optional(),
   labels,
+  dependsOn: z.array(localId).optional().describe("Ids of the epics whose stories this epic's stories need: listed before it."),
   requirementIds: requirementIds.describe("Ids of the confirmed requirements the epic's stories deliver, such as R1."),
   sourceIds,
   jiraKey,
@@ -111,6 +138,17 @@ export function allStories(backlog: Backlog): { epic: Epic; story: Story }[] {
   return backlog.epics.flatMap((epic) => epic.stories.map((story) => ({ epic, story })));
 }
 
+/** The ids of the stories a story depends on, once each. */
+export function dependencyIds(s: Pick<Story, "dependsOn">): string[] {
+  return [...new Set((s.dependsOn ?? []).map((d) => (typeof d === "string" ? d : d.id)))];
+}
+
+/** Why a story depends on another, when it says. */
+export function dependencyReason(s: Pick<Story, "dependsOn">, id: string): string | undefined {
+  for (const d of s.dependsOn ?? []) if (typeof d !== "string" && d.id === id) return d.reason;
+  return undefined;
+}
+
 export function userStoryText(s: Story): string {
   return `As a ${s.persona}, I want ${s.want}, so that ${s.benefit}.`;
 }
@@ -143,6 +181,9 @@ export function mapBacklogText(backlog: Backlog, f: (text: string) => string): B
         nonFunctional: list(s.nonFunctional),
         technicalNotes: opt(s.technicalNotes),
         labels: list(s.labels),
+        builds: list(s.builds),
+        uses: list(s.uses),
+        dependsOn: s.dependsOn?.map((d) => (typeof d === "string" ? d : { ...d, reason: f(d.reason) })),
       })),
     })),
     assumptions: list(backlog.assumptions),
@@ -201,18 +242,23 @@ export function backlogToMarkdown(backlog: Backlog): string {
     if (epic.priority) out.push(`**Priority:** ${PRIORITY_LABEL[epic.priority]}`, "");
     if (epic.successMetrics?.length) out.push("**Success metrics:**", ...epic.successMetrics.map((m) => `- ${m}`), "");
     if (epic.scopeNotes) out.push(`**Scope:** ${epic.scopeNotes}`, "");
+    if (epic.dependsOn?.length) out.push(`Depends on: ${epic.dependsOn.map((id) => epicName(backlog, id)).join(", ")}`, "");
     if (epic.requirementIds?.length) out.push(`Requirements: ${epic.requirementIds.join(", ")}`, "");
     if (epic.sourceIds?.length) out.push(`Sources: ${epic.sourceIds.join(", ")}`, "");
     for (const s of epic.stories) {
-      out.push(`### ${s.id}: ${s.summary}${s.type === "spike" ? " (spike)" : ""}`, "", userStoryText(s), "");
+      out.push(`### ${s.id}: ${s.summary}${s.type === "spike" || s.type === "enabler" ? ` (${s.type})` : ""}`, "", userStoryText(s), "");
       const facts = [
+        s.layer ? `Layer: ${layerName(s.layer)}` : undefined,
         s.priority ? `Priority: ${PRIORITY_LABEL[s.priority]}` : undefined,
         s.storyPoints ? `Story points: ${s.storyPoints}` : undefined,
-        s.dependsOn?.length ? `Depends on: ${s.dependsOn.join(", ")}` : undefined,
         s.requirementIds?.length ? `Requirements: ${s.requirementIds.join(", ")}` : undefined,
         s.sourceIds?.length ? `Sources: ${s.sourceIds.join(", ")}` : undefined,
       ].filter(Boolean);
       if (facts.length) out.push(facts.join(" · "), "");
+      if (s.builds?.length) out.push(`**Builds:** ${s.builds.join(", ")}`, "");
+      if (s.uses?.length) out.push(`**Uses:** ${s.uses.join(", ")}`, "");
+      const deps = dependencyIds(s);
+      if (deps.length) out.push("**Depends on**", ...deps.map((id) => `- ${dependencyLine(backlog, s, id)}`), "");
       out.push("**Acceptance criteria**", "");
       s.acceptanceCriteria.forEach((ac, i) => out.push(`${i + 1}. **Given** ${ac.given} **when** ${ac.when} **then** ${ac.then}`));
       out.push("");
@@ -227,6 +273,22 @@ export function backlogToMarkdown(backlog: Backlog): string {
   }
   if (backlog.gaps?.length) out.push("## Requirements not delivered", ...backlog.gaps.map((g) => `- ${g.requirementId}: ${g.reason}`), "");
   return out.join("\n").trimEnd() + "\n";
+}
+
+/** A layer's name, by its id. */
+export const layerName = (id: string) => BUILD_LAYERS.find((l) => l.id === id)?.name ?? id;
+
+/** An epic by its id and summary, or its id alone when the backlog has no such epic. */
+const epicName = (backlog: Backlog, id: string) => {
+  const e = backlog.epics.find((x) => x.id === id);
+  return e ? `${id} (${e.summary})` : id;
+};
+
+/** One dependency of a story: the story it waits for, its summary, and why. */
+export function dependencyLine(backlog: Backlog, story: Story, id: string): string {
+  const dep = allStories(backlog).find(({ story: x }) => x.id === id)?.story;
+  const reason = dependencyReason(story, id);
+  return `${id}${dep ? ` ${dep.summary}` : ""}${reason ? `: ${reason}` : ""}`;
 }
 
 /** One decision as a Markdown list line. */
@@ -326,7 +388,7 @@ export function checkBacklog(backlog: Backlog, contextDocs: SourceDocument[], la
         const vague = `${ac.given} ${ac.when} ${ac.then}`.match(rules.vague);
         if (vague) add("warning", `${where} AC${i + 1}`, `"${vague[0]}" is not testable; state a measurable outcome.`);
       });
-      for (const dep of s.dependsOn ?? []) {
+      for (const dep of dependencyIds(s)) {
         if (dep === s.id) add("error", where, "A story cannot depend on itself.");
         else if (!storyIds.has(dep))
           options.draft
@@ -348,6 +410,14 @@ export function checkBacklog(backlog: Backlog, contextDocs: SourceDocument[], la
     checkSources(d.id, d.sourceIds);
     checkRequirements(d.id, d.requirementIds);
   }
+  const epicIds = new Set(backlog.epics.map((e) => e.id));
+  backlog.epics.forEach((epic, i) => {
+    for (const dep of new Set(epic.dependsOn ?? [])) {
+      if (dep === epic.id) add("error", epic.id, "An epic cannot depend on itself.");
+      else if (!epicIds.has(dep)) add("error", epic.id, `Depends on ${dep}, which is not an epic of this backlog.`);
+      else if (backlog.epics.findIndex((e) => e.id === dep) > i) add("warning", epic.id, `Depends on ${dep}, which is listed after it: list the epics in build order.`);
+    }
+  });
   for (const cycle of dependencyCycles(backlog)) {
     add("error", cycle[0]!, `Circular dependency: ${cycle.join(" depends on ")}. None of these stories can start first.`);
   }
@@ -399,7 +469,7 @@ export function coverageFindings(backlog: Backlog, requirements: readonly Requir
 /** Each dependency cycle between stories, as the ids along it with the first repeated at the end. */
 function dependencyCycles(backlog: Backlog): string[][] {
   // Self-dependencies are reported on their own, so they are left out here.
-  const edges = new Map(allStories(backlog).map(({ story }) => [story.id, (story.dependsOn ?? []).filter((d) => d !== story.id)]));
+  const edges = new Map(allStories(backlog).map(({ story }) => [story.id, dependencyIds(story).filter((d) => d !== story.id)]));
   const state = new Map<string, "visiting" | "done">();
   const stack: string[] = [];
   const cycles: string[][] = [];
