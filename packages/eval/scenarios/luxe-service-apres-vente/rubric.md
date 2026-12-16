@@ -34,3 +34,5 @@ Cette grille sert à juger le travail des agents pour ce scénario, à la main o
 - [ ] Le contrôle qualité du serveur ne signale aucune erreur sur le backlog enregistré (dans le résultat de l'enregistrement ou l'état du workflow).
 - [ ] Chaque exigence indispensable (must) des entrées est livrée par au moins une story, ou figure comme écart avec une raison.
 - [ ] Les notes techniques ne nomment que des composants existants de l'org présents dans les entrées ou la conception, ou les signalent comme nouveaux.
+- [ ] Les stories suivent l'ordre de construction Salesforce : les objets et les champs, et leurs accès, viennent avant l'automatisation, les écrans et les intégrations qui les utilisent (une story antérieure, une epic de fondation ou une dépendance).
+- [ ] Chaque story qui utilise ce qu'une autre story construit en dépend, et chaque dépendance dit pourquoi.

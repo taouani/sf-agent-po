@@ -22,3 +22,5 @@ This scenario has no metadata repository or org, so it also tests how the agents
 - [ ] Each compliance requirement (25% threshold, screening before opening, 5-year retention, segregation of duties, EU residency) is traced to stories or acceptance criteria.
 - [ ] Acceptance criteria cover failure paths: a screening hit, a document rejected, core banking unavailable.
 - [ ] `backlog_save` reports no errors.
+- [ ] Stories follow the Salesforce build order: the objects and fields, and the access to them, come before the automation, screens and integrations that use them (an earlier story, a foundation epic, or a dependency).
+- [ ] Every story that uses what another story builds depends on it, and each dependency says why.

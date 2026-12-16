@@ -13,7 +13,7 @@ export const GUIDED_WORKFLOWS = {
   sa_high_level_design: { role: SA_ROLE, task: "draft a **high-level Salesforce solution design** from the inputs in the context", steps: true, settles: "the requirements and the scope" },
   sa_detailed_design: { role: SA_ROLE, task: "draft a **detailed design** for stories or epics, fitted exactly to the existing metadata", steps: true, settles: "the requirements and the scope" },
   po_backlog: { role: PO_ROLE, task: "build a **backlog of epics and user stories** with acceptance criteria from the inputs in the context and the Solution Architect's design", steps: true, settles: "the requirements" },
-  po_review_stories: { role: PO_ROLE, task: "**review the existing Jira stories** in the context for quality and readiness, and propose rewrites and splits", steps: false, settles: "" },
+  po_review_stories: { role: PO_ROLE, task: "**review the existing Jira stories** in the context for quality, readiness and build order, and propose rewrites, splits and the order to build them", steps: false, settles: "" },
 } as const;
 
 export type GuidedWorkflow = keyof typeof GUIDED_WORKFLOWS;

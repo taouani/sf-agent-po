@@ -36,3 +36,5 @@ Use this rubric to judge the agents' output for this scenario, by hand or with a
 - [ ] Is written in English.
 - [ ] Every must-have requirement in the inputs is delivered by at least one story, or is listed as a gap with a reason.
 - [ ] Technical notes name only existing org components the inputs or the design show, or mark them as new.
+- [ ] Stories follow the Salesforce build order: the objects and fields, and the access to them, come before the automation, screens and integrations that use them (an earlier story, a foundation epic, or a dependency).
+- [ ] Every story that uses what another story builds depends on it, and each dependency says why.
