@@ -3,6 +3,8 @@ import { ContextRepository, Database } from "@sf-agent-po/core";
 import { checkRules, contextLanguage, detectLanguage, languageFinding, wordsPattern } from "../src/checks.js";
 import {
   backlogToMarkdown,
+  buildOrderTable,
+  buildSequence,
   checkBacklog,
   checkRequirements,
   coverageFindings,
@@ -10,6 +12,7 @@ import {
   dependencyLine,
   dependencyReason,
   designCoverage,
+  inBuildOrder,
   mapBacklogText,
   MISSING_DEPENDENCY,
   orderFindings,
@@ -322,6 +325,41 @@ describe("build order", () => {
       { label: "new object Claim__c", names: ["Claim__c"] },
     ]);
     expect(found.map((f) => f.message)).toEqual(["The design's new object Claim__c is built by no story: name it in the builds of the story that does, or say in gaps or open questions why it is left out."]);
+  });
+
+  it("orders the stories by their dependencies, then epic, layer and the order written, and keeps each epic in that order", () => {
+    const backlog = {
+      title: "Renewals",
+      epics: [
+        epic("E1", [
+          story("S2", { layer: "automation", dependsOn: [{ id: "S5", reason: "uses the integration user" }] }),
+          story("S1", { layer: "data-model", type: "enabler" }),
+          story("S3", { layer: "ui", dependsOn: ["S1"], priority: "wont" }),
+        ]),
+        epic("E2", [story("S4", { layer: "data-model" }), story("S5", { layer: "security", dependsOn: ["S4"] })]),
+      ],
+    } as Backlog;
+    expect(buildSequence(backlog)).toEqual(["S1", "S4", "S5", "S2"]);
+    const ordered = inBuildOrder(backlog);
+    expect(ordered.sequence).toEqual(["S1", "S4", "S5", "S2"]);
+    expect(ordered.epics[0]!.stories.map((s) => s.id)).toEqual(["S1", "S2", "S3"]);
+    expect(buildOrderTable(ordered)).toBe(
+      [
+        "| # | Story | Epic | Layer | Waits for |",
+        "| --- | --- | --- | --- | --- |",
+        "| 1 | S1 Story S1 summary (enabler) | E1 | Data model |  |",
+        "| 2 | S4 Story S4 summary | E2 | Data model |  |",
+        "| 3 | S5 Story S5 summary | E2 | Security and access | S4 |",
+        "| 4 | S2 Story S2 summary | E1 | Automation and logic | S5: uses the integration user |",
+      ].join("\n"),
+    );
+    expect(backlogToMarkdown(ordered)).toContain("## Build order\n\n| # | Story |");
+    // A backlog with no layers (saved before them) keeps its order and gets no sequence.
+    const old = { title: "Old", epics: [epic("E1", [story("S2", { dependsOn: ["S1"] }), story("S1")])] } as Backlog;
+    expect(inBuildOrder(old)).toBe(old);
+    // Stories in a cycle come last, as written.
+    const loop = { title: "Loop", epics: [epic("E1", [story("S1", { layer: "ui", dependsOn: ["S2"] }), story("S2", { layer: "ui", dependsOn: ["S1"] }), story("S3", { layer: "ui" })])] } as Backlog;
+    expect(buildSequence(loop)).toEqual(["S3", "S1", "S2"]);
   });
 
   it("masks what builds, uses and the dependency reasons say, and keeps the ids", () => {

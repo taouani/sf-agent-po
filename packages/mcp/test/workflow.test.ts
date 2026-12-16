@@ -19,7 +19,7 @@ import {
   type Span,
 } from "@sf-agent-po/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApprovalServer, createServer, impactKey, requestDigest, saveArtifact, submitStep, type ApprovalRequest, type Decision, type RequirementsRequest } from "../src/index.js";
+import { ApprovalServer, createServer, impactKey, requestDigest, saveArtifact, submitStep, type Backlog, type ApprovalRequest, type Decision, type RequirementsRequest } from "../src/index.js";
 
 const fakeModel =
   (names: readonly string[]): EntityDetector =>
@@ -500,6 +500,9 @@ describe("workflow tools", () => {
 
     const saved = contexts.documents("renewals").find((d) => d.kind === "backlog")!;
     expect(saved.content).toContain("Requirements: R1");
+    // The server keeps the backlog in build order: S3 waits for S1, S2 too.
+    expect((saved.metadata as { backlog: Backlog }).backlog.sequence).toEqual(["S1", "S2", "S3"]);
+    expect(saved.content).toMatch(/## Build order\n\n\| # \| Story \| Epic \| Layer \| Waits for \|\n[^\n]+\n\| 1 \| S1 /);
     expect(saved.content).toContain("## Requirements not delivered\n- R2: The archive is set up by the records team.");
     expect(saved.content).not.toContain("Not needed");
     expect(saved.content).toMatch(/## Decisions\n- \*\*D1 Letter channel:\*\* Post only, signed by \[PERSON_\d+\]\. Reason: Customers asked for paper \(requirements: R1\)/);

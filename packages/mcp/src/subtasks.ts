@@ -3,7 +3,7 @@
 // Appointment__c.Channel__c". Everything here works on the masked backlog and design; the real
 // values are put back only for the write (jira.ts).
 
-import type { AdfNode, Backlog, Story } from "./backlog.js";
+import { sameComponent, type AdfNode, type Backlog, type Story } from "./backlog.js";
 import type { DetailedDesign } from "./design/detailed-schema.js";
 
 export interface PlannedSubtask {
@@ -113,7 +113,7 @@ export interface PlanOptions {
 /**
  * The sub-tasks a detailed design gives a backlog's stories, one per component change in its
  * deployment list (by story id, or by the story's Jira key). By default each change is one
- * sub-task, under the first story in backlog order that cites it, naming the others; with
+ * sub-task, under the story that builds it, or else the first in backlog order that cites it, naming the others; with
  * "per-story", each story it cites gets its own.
  */
 export function planSubtasks(backlog: Backlog, design: DetailedDesign, designTitle: string, jiraKeyOf: (story: Story) => string | undefined, opts: PlanOptions = {}): SubtaskPlan {
@@ -139,8 +139,10 @@ export function planSubtasks(backlog: Backlog, design: DetailedDesign, designTit
       else if (!cited.includes(story)) cited.push(story);
     }
     if (!cited.length) continue;
-    cited.sort((a, b) => order.get(a)! - order.get(b)!);
     const name = c.name.trim();
+    // A story that says it builds the component comes first, then backlog order (the build order, once the backlog has layers).
+    const builds = (s: Story) => (s.builds ?? []).some((b) => sameComponent(b, name) || sameComponent(b, `${c.type} ${name}`));
+    cited.sort((a, b) => Number(builds(b)) - Number(builds(a)) || order.get(a)! - order.get(b)!);
     // Stable across rewordings Salesforce treats as the same component: the type's letters and the name, in lower case.
     const component = `${typeKey(c.type)}:${name.toLowerCase()}`;
     // A component's second entry is a change of its own, with its own sub-task: ":2", ":3" in design order, whatever story it lands on.

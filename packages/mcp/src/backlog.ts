@@ -8,6 +8,7 @@ import { z } from "zod";
 import { BUILD_LAYERS, type LayerId } from "./agents/build-order.js";
 import { hash, saveArtifact, type Artifact } from "./artifacts.js";
 import { checkRules, languageFinding, type OutputLanguage } from "./checks.js";
+import { table } from "./design/render.js";
 
 const localId = z
   .string()
@@ -133,6 +134,10 @@ export const backlogSchema = z.object({
     .max(40)
     .optional()
     .describe("Decisions taken for this backlog (scope, priority, approach, a choice between options), each with its reason."),
+  sequence: z
+    .array(localId)
+    .optional()
+    .describe("Set by the server: the story ids in build order, each after the stories it depends on. Leave it out."),
 });
 
 export type Backlog = z.infer<typeof backlogSchema>;
@@ -224,8 +229,56 @@ export async function maskBacklogFields(masker: Masker, context: string, backlog
   return { backlog: mapBacklogText(backlog, (t) => (first ? ((first = false), t) : byText.get(t)!)), hidden };
 }
 
-/** Saves a masked backlog as a versioned artifact: a new version when its content changed. */
-export function saveBacklog(contexts: ContextRepository, context: string, backlog: Backlog): Artifact {
+/**
+ * The stories in build order: each after the stories it depends on; among those ready, the
+ * earlier epic first, then the earlier layer, then the order written. Won't-have stories are
+ * not built, and stories in a cycle (an error of the check) come last, as written.
+ */
+export function buildSequence(backlog: Backlog): string[] {
+  const live = allStories(backlog).filter(({ epic, story }) => !isWont(epic, story));
+  const ids = new Set(live.map(({ story }) => story.id));
+  const rank = new Map(
+    live.map(({ epic, story }, i) => [story.id, [backlog.epics.indexOf(epic), story.layer ? LAYERS.indexOf(story.layer) : LAYERS.length, i] as const]),
+  );
+  const before = (a: string, b: string) => {
+    const [x, y] = [rank.get(a)!, rank.get(b)!];
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  };
+  const waiting = new Map(live.map(({ story }) => [story.id, new Set(dependencyIds(story).filter((d) => d !== story.id && ids.has(d)))]));
+  const out: string[] = [];
+  while (waiting.size) {
+    const ready = [...waiting].filter(([, deps]) => !deps.size).map(([id]) => id);
+    if (!ready.length) {
+      out.push(...[...waiting.keys()].sort(before));
+      break;
+    }
+    const next = ready.sort(before)[0]!;
+    out.push(next);
+    waiting.delete(next);
+    for (const deps of waiting.values()) deps.delete(next);
+  }
+  return out;
+}
+
+/** Whether a backlog says where its stories stand in the build order: then the server keeps it in that order. */
+const hasLayers = (backlog: Backlog) => allStories(backlog).some(({ story }) => story.layer);
+
+/** The backlog with its sequence, and each epic's stories in it (won't-have ones last, as written). */
+export function inBuildOrder(backlog: Backlog): Backlog {
+  if (!hasLayers(backlog)) return backlog;
+  const sequence = buildSequence(backlog);
+  const at = new Map(sequence.map((id, i) => [id, i]));
+  const place = (s: Story) => at.get(s.id) ?? Number.MAX_SAFE_INTEGER;
+  return {
+    ...backlog,
+    epics: backlog.epics.map((e) => ({ ...e, stories: e.stories.map((s, i) => ({ s, i })).sort((a, b) => place(a.s) - place(b.s) || a.i - b.i).map(({ s }) => s) })),
+    sequence,
+  };
+}
+
+/** Saves a masked backlog as a versioned artifact: a new version when its content changed. A backlog with layers is kept in build order. */
+export function saveBacklog(contexts: ContextRepository, context: string, given: Backlog): Artifact {
+  const backlog = inBuildOrder(given);
   const sourceIds = [...new Set(backlog.epics.flatMap((e) => [...(e.sourceIds ?? []), ...e.stories.flatMap((s) => s.sourceIds ?? [])]))];
   return saveArtifact(contexts, context, {
     kind: "backlog",
@@ -243,6 +296,7 @@ const PRIORITY_LABEL: Record<(typeof PRIORITIES)[number], string> = { must: "Mus
 export function backlogToMarkdown(backlog: Backlog): string {
   const out: string[] = [`# ${backlog.title}`, ""];
   if (backlog.summary) out.push(backlog.summary, "");
+  if (backlog.sequence?.length) out.push("## Build order", "", buildOrderTable(backlog), "");
   for (const epic of backlog.epics) {
     out.push(`## ${epic.id}: ${epic.summary}`, "", `**Outcome:** ${epic.outcome}`, "");
     if (epic.priority) out.push(`**Priority:** ${PRIORITY_LABEL[epic.priority]}`, "");
@@ -279,6 +333,18 @@ export function backlogToMarkdown(backlog: Backlog): string {
   }
   if (backlog.gaps?.length) out.push("## Requirements not delivered", ...backlog.gaps.map((g) => `- ${g.requirementId}: ${g.reason}`), "");
   return out.join("\n").trimEnd() + "\n";
+}
+
+/** The stories in build order: what is built when, and what each one waits for. */
+export function buildOrderTable(backlog: Backlog): string {
+  const where = new Map(allStories(backlog).map(({ epic, story }) => [story.id, { epic, story }]));
+  const rows = (backlog.sequence ?? [])
+    .filter((id) => where.has(id))
+    .map((id, i) => {
+      const { epic, story } = where.get(id)!;
+      return [i + 1, `${id} ${story.summary}${story.type === "enabler" ? " (enabler)" : ""}`, epic.id, story.layer ? layerName(story.layer) : "", dependencyIds(story).map((d) => { const r = dependencyReason(story, d); return r ? `${d}: ${r}` : d; }).join("; ")];
+    });
+  return table(["#", "Story", "Epic", "Layer", "Waits for"], rows);
 }
 
 /** A layer's name, by its id. */

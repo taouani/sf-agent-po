@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AtlassianError, type AtlassianClient } from "@sf-agent-po/connectors";
 import { ContextRepository, Database, Masker, newVaultKey, Vault, type EntityDetector, type Span } from "@sf-agent-po/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApprovalServer, createServer, mergeLabels, requestDigest, saveArtifact, type ApprovalRequest, type Backlog, type Decision, type PublishRequest, type Reviewer, type Story } from "../src/index.js";
+import { ApprovalServer, createServer, mergeLabels, planSubtasks, requestDigest, saveArtifact, type ApprovalRequest, type Backlog, type Decision, type PublishRequest, type Reviewer, type Story } from "../src/index.js";
 
 const fakeModel =
   (names: readonly string[]): EntityDetector =>
@@ -560,6 +560,17 @@ describe("Jira sub-tasks", () => {
     const other = await call("backlog_save", { context: "acme", backlog: { ...backlog(input.id), title: "Other backlog" } });
     const otherId = /as (doc-\w+)/.exec(other.text)![1]!;
     expect((await call("jira_publish", { context: "acme", artifactId: otherId, projectKey: "PORT", subtaskMode: "per-story" })).text).toContain("No detailed design names this backlog in its scope");
+  });
+
+  it("per change: a sub-task goes under the story that says it builds the component, before backlog order", () => {
+    const b = backlog("doc-0000000001", (x) => void (x.epics[0]!.stories[1]!.builds = ["CustomField Account.VIP__c"]));
+    const dd = ddFor("doc-0000000001");
+    dd.deployment.components[0]!.stories = ["S1", "S2"];
+    const plan = planSubtasks(b, dd as never, "VIP flag detailed design", () => undefined);
+    expect(plan.subtasks.map((t) => [t.summary, t.storyId, t.alsoFor])).toEqual([
+      ["Create field Account.VIP__c", "S2", ["S1"]],
+      ["Create flow VIP_Notify", "S1", []],
+    ]);
   });
 
   it("per change: one sub-task per component change, under the first published story that needs it, naming the others; a switch of mode leaves the extra ones alone", async () => {
