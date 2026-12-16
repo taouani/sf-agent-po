@@ -21,7 +21,7 @@ import {
 import { z } from "zod";
 import { type ArtifactMeta, getArtifact } from "./artifacts.js";
 import type { Backlog, Story } from "./backlog.js";
-import { itemHash, labelsFor, oneLine, storyFields } from "./jira.js";
+import { itemHash, oneLine, storyFields, storyLabels } from "./jira.js";
 import { FEEDBACK_GIVERS, type FeedbackGiver, type FeedbackRequest, requestDigest } from "./approval/server.js";
 import type { DetailedDesign } from "./design/detailed-schema.js";
 import type { Reviewer } from "./inputs.js";
@@ -262,7 +262,7 @@ export function registerFeedbackTools(server: McpServer, kit: FeedbackKit): void
         // when its hash is the one recorded at publish, which proves it is what was sent.
         for (const field of [undefined, storyPointsField]) {
           const fields = storyFields(story, backlog, titles, field);
-          if (entry.hash && itemHash(fields, labelsFor(story, story.type === "spike" ? ["spike"] : [])) === entry.hash) {
+          if (entry.hash && itemHash(fields, storyLabels(story)) === entry.hash) {
             const text = adfToText(fields.description);
             return {
               story,

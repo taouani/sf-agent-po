@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ContextRepository, Database } from "@sf-agent-po/core";
 import { checkRules, contextLanguage, detectLanguage, languageFinding, wordsPattern } from "../src/checks.js";
-import { checkBacklog, checkRequirements, coverageFindings, type Backlog } from "../src/index.js";
+import { backlogToMarkdown, checkBacklog, checkRequirements, coverageFindings, dependencyIds, dependencyLine, dependencyReason, mapBacklogText, type Backlog } from "../src/index.js";
 import type { Requirement } from "@sf-agent-po/core";
 
 const doc = (id: string, title: string, content: string) => ({ id, kind: "other" as const, title, source: "x", content, metadata: {}, masked: true, addedAt: "", updatedAt: "" });
@@ -211,5 +211,59 @@ describe("field types and masking", () => {
     const { FIELD_TYPES } = await import("../src/design/schema.js");
     const allowed = new Set(DOMAIN_ALLOWLIST.map((a) => a.toLowerCase()));
     expect(FIELD_TYPES.filter((t) => !allowed.has(t.toLowerCase()))).toEqual([]);
+  });
+});
+
+describe("build order", () => {
+  const story = (id: string, more: Record<string, unknown> = {}) => ({
+    id,
+    type: "story" as const,
+    summary: `Story ${id} summary`,
+    persona: "Renewals agent",
+    want: "the renewal letter",
+    benefit: "clients renew on time",
+    acceptanceCriteria: [{ given: "a policy", when: "it ends in 30 days", then: "a letter is sent" }],
+    requirementIds: ["R1"],
+    ...more,
+  });
+  const epic = (id: string, stories: ReturnType<typeof story>[], more: Record<string, unknown> = {}) => ({ id, summary: `Epic ${id} summary`, outcome: "Clients renew their policies on time.", stories, ...more });
+
+  it("reads a dependency as an id or as an id with its reason, and shows both in the Markdown", () => {
+    const backlog = {
+      title: "Renewals",
+      epics: [
+        epic("E1", [story("S1", { type: "enabler", layer: "data-model", builds: ["Policy__c.Renewal_Date__c"] })]),
+        epic("E2", [story("S2", { layer: "automation", uses: ["Policy__c.Renewal_Date__c"], dependsOn: [{ id: "S1", reason: "creates Renewal_Date__c" }, "S1", "S9"] })], { dependsOn: ["E1"] }),
+      ],
+    } as Backlog;
+    const s2 = backlog.epics[1]!.stories[0]!;
+    expect(dependencyIds(s2)).toEqual(["S1", "S9"]);
+    expect(dependencyReason(s2, "S1")).toBe("creates Renewal_Date__c");
+    expect(dependencyLine(backlog, s2, "S9")).toBe("S9");
+    const md = backlogToMarkdown(backlog);
+    expect(md).toContain("### S1: Story S1 summary (enabler)");
+    expect(md).toContain("Layer: Data model");
+    expect(md).toContain("**Builds:** Policy__c.Renewal_Date__c");
+    expect(md).toContain("**Uses:** Policy__c.Renewal_Date__c");
+    expect(md).toContain("**Depends on**\n- S1 Story S1 summary: creates Renewal_Date__c\n- S9");
+    expect(md).toContain("Depends on: E1 (Epic E1 summary)");
+    expect(checkBacklog(backlog, []).map((f) => `${f.level} ${f.where}: ${f.message}`)).toContain("error S2: Depends on S9, which is not a story in this backlog.");
+  });
+
+  it("checks the epics' dependencies: known, not themselves, listed before", () => {
+    const backlog = {
+      title: "Renewals",
+      epics: [epic("E1", [story("S1")], { dependsOn: ["E2", "E1"] }), epic("E2", [story("S2")], { dependsOn: ["E7"] })],
+    } as Backlog;
+    const found = checkBacklog(backlog, []).map((f) => `${f.level} ${f.where}: ${f.message}`);
+    expect(found).toContain("warning E1: Depends on E2, which is listed after it: list the epics in build order.");
+    expect(found).toContain("error E1: An epic cannot depend on itself.");
+    expect(found).toContain("error E2: Depends on E7, which is not an epic of this backlog.");
+  });
+
+  it("masks what builds, uses and the dependency reasons say, and keeps the ids", () => {
+    const backlog = { title: "T", epics: [epic("E1", [story("S1", { builds: ["A"], uses: ["B"], dependsOn: [{ id: "S0", reason: "C" }, "S0"] })])] } as Backlog;
+    const out = mapBacklogText(backlog, (t) => t.toLowerCase());
+    expect(out.epics[0]!.stories[0]).toMatchObject({ builds: ["a"], uses: ["b"], dependsOn: [{ id: "S0", reason: "c" }, "S0"] });
   });
 });

@@ -21,6 +21,7 @@ import {
   mapAdfText,
   maskBacklog,
   saveBacklog,
+  dependencyIds,
   type Story,
   storyDescription,
 } from "./backlog.js";
@@ -145,6 +146,9 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 /** The labels publishing sets on an epic or story. */
+/** A story's labels in Jira: a spike and an enabler also carry their type. */
+export const storyLabels = (story: Story): string[] => labelsFor(story, story.type === "spike" || story.type === "enabler" ? [story.type] : []);
+
 export const labelsFor = (item: Epic | Story, extra: string[] = []) => [...new Set(["sf-agent-po", ...(item.labels ?? []), ...(item.priority ? [`moscow-${item.priority}`] : []), ...extra])];
 
 /** A story's fields as publishing sends them, masked. */
@@ -311,7 +315,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
       for (const story of epic.stories) {
         const skipReason = epicSkipped ? `its epic ${epic.id} is won't have` : story.priority === "wont" ? "won't have" : undefined;
         const fields = storyFields(story, backlog, titles, args.storyPointsField);
-        add(story, "story", skipReason, fields, labelsFor(story, story.type === "spike" ? ["spike"] : []), epic.id);
+        add(story, "story", skipReason, fields, storyLabels(story), epic.id);
       }
     }
 
@@ -439,7 +443,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
     const keyOf = (id: string) => (byId.has(id) ? byId.get(id)!.key : mapping.items[id]?.key);
     const wanted = backlog.epics
       .flatMap((e) => e.stories)
-      .flatMap((s) => [...new Set(s.dependsOn ?? [])].map((blocker) => ({ blocker, blocked: s.id })))
+      .flatMap((s) => dependencyIds(s).map((blocker) => ({ blocker, blocked: s.id })))
       .filter(({ blocker, blocked }) => (byId.has(blocker) || byId.has(blocked)) && published(blocker) && published(blocked));
     // Such a story is read from Jira: one deleted there is created again by its epic's publish, and one edited there keeps its warning for it.
     const outside = [...new Set(wanted.flatMap((l) => [l.blocker, l.blocked]).filter((id) => !byId.has(id)))];
@@ -577,7 +581,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
         artifactId: z.string().describe("Id of the backlog artifact."),
         projectKey: z.string().regex(/^[A-Z][A-Z0-9_]+$/, "must be a Jira project key such as PORT"),
         epicIssueType: z.string().default("Epic"),
-        storyIssueType: z.string().default("Story").describe('Used for stories and spikes (spikes also get the label "spike").'),
+        storyIssueType: z.string().default("Story").describe('Used for stories, spikes and enablers (spikes also get the label "spike", enablers "enabler").'),
         storyPointsField: z
           .string()
           .regex(/^customfield_\d+$/)

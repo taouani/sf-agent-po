@@ -134,13 +134,13 @@ const backlog = (sourceId: string, over: (b: Backlog) => void = () => {}): Backl
           },
           {
             id: "S2",
-            type: "story",
+            type: "enabler",
             summary: "Set the VIP flag",
             persona: "Sales manager",
             want: "to set the flag with the service login [SECRET_1]",
             benefit: "the agents know",
             acceptanceCriteria: [{ given: "an account", when: "I tick VIP", then: "it is saved" }],
-            dependsOn: ["S1"],
+            dependsOn: [{ id: "S1", reason: "shows the flag" }],
           },
           {
             id: "S3",
@@ -181,7 +181,7 @@ describe("saving backlogs", () => {
     expect(doc.content).not.toMatch(/Lea|Karim/);
     const stored = (doc.metadata as { backlog: Backlog }).backlog;
     expect(stored.epics[0]!.stories[0]!.want).toBe("to see the VIP flag that [PERSON_2] sets");
-    expect(stored.epics[0]!.stories[1]!.dependsOn).toEqual(["S1"]);
+    expect(stored.epics[0]!.stories[1]!.dependsOn).toEqual([{ id: "S1", reason: "shows the flag" }]);
 
     const got = await call("backlog_get", { context: "acme", artifactId: id });
     expect(got.text).toContain('"want": "to see the VIP flag that [PERSON_2] sets"');
@@ -215,6 +215,7 @@ describe("publishing to Jira", () => {
     expect(JSON.stringify(s1!.fields.description)).toContain("owned by Karim Benali");
     expect(s1!.fields).toMatchObject({ parent: { key: "PORT-1" }, customfield_10016: 3, labels: ["sf-agent-po", "vip", "moscow-must"] });
     expect(JSON.stringify(s2!.fields.description)).toContain("[SECRET_1]");
+    expect(s2!.fields.labels).toEqual(["sf-agent-po", "enabler"]);
     expect(jira.links).toEqual(["PORT-2>PORT-3"]);
 
     expect(r.text).toContain("Created PORT-1 VIP flag for [PERSON_1]");

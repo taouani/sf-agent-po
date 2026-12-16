@@ -395,7 +395,8 @@ describe("workflow tools", () => {
     expect(storiesBrief.text).toContain("Epics after this one: E2.");
     expect(storiesBrief.text).toContain("Submit one epic at a time, in the order of the epics.");
     expect(storiesBrief.text).toContain("- **Enabler stories** build what has no end-user value on its own");
-    expect(storiesBrief.text).toContain('say why in the technical notes, one line per dependency ("Depends on S3: creates Renewal_Date__c")');
+    expect(storiesBrief.text).toContain('put it in dependsOn with the reason ({"id": "S3", "reason": "creates Renewal_Date__c"})');
+    expect(storiesBrief.text).toContain('"layer": "data-model" | "security" | "automation"');
 
     const story = (id: string, more: Record<string, unknown> = {}) => ({
       id,
@@ -405,6 +406,7 @@ describe("workflow tools", () => {
       benefit: "clients renew on time",
       acceptanceCriteria: [{ given: "a policy ending in 30 days", when: "the nightly job runs", then: "a renewal letter is sent to the policyholder" }],
       priority: "must",
+      layer: "automation",
       ...more,
     });
     expect(await submit("stories", { epicId: "E9", stories: [story("S1")] })).toMatchObject({ text: expect.stringContaining("E9 is not an epic of this backlog: use one of E1, E2.") });
@@ -415,8 +417,16 @@ describe("workflow tools", () => {
     expect(early.text).not.toContain("attempt 2 of 3");
     const stale = runs.open("renewals", "po_backlog")!;
     // A story may depend on one of an epic not written yet, until the last epic.
+    // In a run, every story gives its layer.
+    // A dependency object with no reason is told so, not that it should be an id.
+    const noLayer = await submit("stories", { epicId: "E1", stories: [story("S1", { layer: undefined }), story("S2", { dependsOn: [{ id: "S1" }] })] });
+    expect(noLayer.text).toMatch(/layer[^\n]*give the story's layer: one of data-model, security, automation/);
+    expect(noLayer.text).toMatch(/dependsOn[^\n]*give why the story waits for it/);
     // A story listed before one of the same epic it depends on is a warning.
-    const next = await submit("stories", { epicId: "E1", stories: [story("S2", { dependsOn: ["S1"], requirementIds: ["R1"] }), story("S1", { requirementIds: ["R1"], dependsOn: ["S3"] })] });
+    const next = await submit("stories", {
+      epicId: "E1",
+      stories: [story("S2", { dependsOn: ["S1"], requirementIds: ["R1"] }), story("S1", { requirementIds: ["R1"], dependsOn: ["S3"], builds: ["Renewal_Letter__c"] })],
+    });
     expect(next.text).toContain("The stories of E1 passed: 2 stories (S2, S1). Next: epic E2. It has warnings: tell the user about them.");
     expect(next.text).toContain("WARNING [S2] S2 depends on S1, which is listed after it: list the epic's stories in build order");
     expect(next.text).toContain("WARNING [S1] Depends on S3, which is not a story written so far");
@@ -424,7 +434,7 @@ describe("workflow tools", () => {
     // Another chat that read the run before E1 was written cannot write over it.
     await expect(submitStep({ ...kitOf(st), runs }, {} as never, stale, "stories", { epicId: "E1", stories: [story("S3")] })).rejects.toThrow(WorkflowRunChangedError);
     expect(next.text).toContain('Write the stories of epic E2, "Letter archive"');
-    expect(next.text).toContain("- E1: S2 Send the renewal letter; S1 Send the renewal letter");
+    expect(next.text).toContain("- E1: S2 Send the renewal letter; S1 Send the renewal letter (builds Renewal_Letter__c)");
     expect(next.text).toContain("This is the last epic");
     // A fresh epic gets its own three attempts.
     expect(runs.open("renewals", "po_backlog")!.steps[2]).toMatchObject({ status: "pending", attempts: 0 });
