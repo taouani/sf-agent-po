@@ -19,7 +19,7 @@ import {
   type Span,
 } from "@sf-agent-po/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApprovalServer, createServer, impactKey, requestDigest, submitStep, type ApprovalRequest, type Decision, type RequirementsRequest } from "../src/index.js";
+import { ApprovalServer, createServer, impactKey, requestDigest, saveArtifact, submitStep, type ApprovalRequest, type Decision, type RequirementsRequest } from "../src/index.js";
 
 const fakeModel =
   (names: readonly string[]): EntityDetector =>
@@ -442,15 +442,30 @@ describe("workflow tools", () => {
     const twice = await submit("stories", { epicId: "E2", stories: [story("S1")] });
     expect(twice.text).toContain("ERROR [S1] Id S1 is used 2 times");
     // The last epic: every dependency is due. Revising E1 keeps E2's failed attempts.
-    const due = await submit("stories", { epicId: "E2", stories: [story("S4", { summary: "Archive the letter" })] });
+    const due = await submit("stories", { epicId: "E2", stories: [story("S4", { summary: "Archive the letter", uses: ["Renewal_Letter__c"] })] });
     expect(due.text).toContain("attempt 2 of 3");
     expect(due.text).toContain("ERROR [S1] Depends on S3, which is not a story written so far: every dependency must name a story of the backlog.");
-    const revised = await submit("stories", { epicId: "E1", stories: [story("S1", { requirementIds: ["R1"] }), story("S2", { dependsOn: ["S1"], requirementIds: ["R1"] })] });
+    // Once every epic is written, a story that uses what another builds must depend on it.
+    expect(due.text).toContain('ERROR [S4] S4 uses Renewal_Letter__c, which S1 builds, but does not depend on it: add {"id": "S1", "reason": "builds Renewal_Letter__c"} to its dependsOn. (Submit its epic again with the dependency.)');
+    const revised = await submit("stories", { epicId: "E1", stories: [story("S1", { requirementIds: ["R1"], builds: ["Renewal_Letter__c"] }), story("S2", { dependsOn: ["S1"], requirementIds: ["R1"] })] });
     expect(revised.text).toContain("The stories of E1 were revised");
     expect(runs.open("renewals", "po_backlog")!.steps[2]).toMatchObject({ status: "pending", attempts: 2 });
-    const assembleBrief = await submit("stories", { epicId: "E2", stories: [story("S3", { dependsOn: ["S1"], summary: "Archive the letter" })] });
+    // What the high-level design adds and no story builds is a warning.
+    saveArtifact(contexts, "renewals", {
+      kind: "design",
+      title: "Renewals: high-level design",
+      content: "# Renewals",
+      artifactType: "high-level",
+      extra: { design: { dataModel: { objects: [{ name: "Renewal_Letter__c", status: "new", fields: [{ name: "Sent_On__c", status: "existing" }] }, { name: "Letter_Archive__c", status: "new" }] } } },
+    });
+    const assembleBrief = await submit("stories", {
+      epicId: "E2",
+      stories: [story("S3", { dependsOn: [{ id: "S1", reason: "builds Renewal_Letter__c" }], uses: ["Renewal_Letter__c"], summary: "Archive the letter" })],
+    });
     expect(assembleBrief.text).toContain('Step "stories" passed with warnings');
     expect(assembleBrief.text).toContain("3 stories in 2 epics.");
+    expect(assembleBrief.text).toContain("WARNING [design] The design's new object Letter_Archive__c is built by no story");
+    expect(assembleBrief.text).not.toContain("Renewal_Letter__c is built by no story");
     expect(assembleBrief.text).toContain("Step 4 of 4: Assemble and save the backlog");
     // The step's findings are the whole backlog's, the earlier epics' included.
     expect(assembleBrief.text).toContain("WARNING [E1] E1 cites R3");

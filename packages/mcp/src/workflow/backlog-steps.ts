@@ -13,6 +13,9 @@ import {
   checkBacklog,
   coverageFindings,
   dependencyIds,
+  designCoverage,
+  type DesignComponent,
+  MISSING_DEPENDENCY,
   LAYERS,
   type Epic,
   epicSchema,
@@ -76,6 +79,32 @@ export function epicsOf(run: StepState["run"]): EpicHead[] {
 /** The stories written so far, by epic: kept even when the step failed, for the epics that passed. */
 export function storiesOf(run: StepState["run"]): Record<string, Story[]> {
   return (run.steps.find((s) => s.step === "stories")?.answer as StoriesSaved | undefined)?.stories ?? {};
+}
+
+/** What the context's high-level designs add, change or retire: objects, fields and automations a story should build. */
+export function designComponents(s: StepState): DesignComponent[] {
+  type Hld = {
+    dataModel?: { objects: { name: string; status: string; fields?: { name: string; status: string }[] }[] };
+    automation?: { automations: { id: string; name: string; status: string }[] };
+  };
+  const out: DesignComponent[] = [];
+  const seen = new Set<string>();
+  const add = (label: string, names: string[]) => {
+    if (seen.has(label)) return;
+    seen.add(label);
+    out.push({ label, names });
+  };
+  const built = (status: string) => status !== "existing";
+  for (const doc of s.kit.contexts.documents(s.context)) {
+    const meta = doc.metadata as { artifact?: boolean; artifactType?: string; design?: Hld } | undefined;
+    if (doc.kind !== "design" || !meta?.artifact || meta.artifactType !== "high-level" || !meta.design) continue;
+    for (const o of meta.design.dataModel?.objects ?? []) {
+      if (built(o.status)) add(`${o.status} object ${o.name}`, [o.name]);
+      for (const f of (o.fields ?? []).filter((x) => built(x.status))) add(`${f.status} field ${o.name}.${f.name}`, [`${o.name}.${f.name}`]);
+    }
+    for (const a of (meta.design.automation?.automations ?? []).filter((x) => built(x.status))) add(`${a.status} automation ${a.id} ${a.name}`, [a.id, a.name]);
+  }
+  return out;
 }
 
 /** The first epic with no stories yet: the epics are written in the order the epics step gave them, the build order. */
@@ -268,7 +297,16 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
     // Once the last epic is written, what the draft let wait is due, and the step's findings are the whole backlog's.
     const findings = left.length
       ? checked.filter(about(new Set([epic.id, ...masked.map((x) => x.id)])))
-      : checked.map((f): Finding => (f.message.includes(NOT_WRITTEN) ? { ...f, level: "error", message: f.message.replace(/: it must be .*$/, ": every dependency must name a story of the backlog.") } : f));
+      : [
+          ...checked.map((f): Finding =>
+            f.message.includes(NOT_WRITTEN)
+              ? { ...f, level: "error", message: f.message.replace(/: it must be .*$/, ": every dependency must name a story of the backlog.") }
+              : f.message.includes(MISSING_DEPENDENCY)
+                ? { ...f, level: "error", message: `${f.message} (Submit its epic again with the dependency.)` }
+                : f,
+          ),
+          ...designCoverage(draft, designComponents(s)),
+        ];
     for (const e of left.length ? [epic] : epics) findings.push(...undelivered(e, written[e.id] ?? []));
     findings.push(...outOfOrder(masked));
     if (findings.some((f) => f.level === "error")) return { kind: "retry", attempt: true, findings };
@@ -389,6 +427,7 @@ export const backlogAssembleStep: StepDefinition<AssembleAnswer> = {
         .filter((f) => !(f.level === "error" && fromAnswer.has(f.where)))
         .map((f): Finding => (f.level === "error" ? { ...f, level: "warning", message: `${f.message} (Left from an earlier step: fix it with backlog_save, or run the workflow again.)` } : f)),
     );
+    findings.push(...designCoverage(backlog, designComponents(s)));
     for (const e of draft.epics.filter((x) => !x.stories.length)) findings.push({ level: "warning", where: e.id, message: `Epic ${e.id} has no stories (the stories step failed) and is left out of the backlog.` });
     if (findings.some((f) => f.level === "error")) return { kind: "retry", attempt: true, findings };
     // The reasons stay with the backlog, for the user and the traceability matrix.

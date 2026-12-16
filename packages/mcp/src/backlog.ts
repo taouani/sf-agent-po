@@ -312,6 +312,9 @@ export interface Finding {
 
 const SCALE = new Set([1, 2, 3, 5, 8, 13]);
 
+/** How a story that uses what another builds, with no dependency on it, reads: an error once a workflow's last epic is written. */
+export const MISSING_DEPENDENCY = "but does not depend on it";
+
 /** How a draft's dependency on a story not written yet reads. */
 export const NOT_WRITTEN = "which is not a story written so far";
 
@@ -424,6 +427,7 @@ export function checkBacklog(backlog: Backlog, contextDocs: SourceDocument[], la
       else if (backlog.epics.findIndex((e) => e.id === dep) > i) add("warning", epic.id, `Depends on ${dep}, which is listed after it: list the epics in build order.`);
     }
   });
+  findings.push(...orderFindings(backlog));
   for (const cycle of dependencyCycles(backlog)) {
     add("error", cycle[0]!, `Circular dependency: ${cycle.join(" depends on ")}. None of these stories can start first.`);
   }
@@ -470,6 +474,120 @@ export function coverageFindings(backlog: Backlog, requirements: readonly Requir
         ? { level: must, where: r.id, message: `Must requirement ${r.id} is delivered by no story: cite it in the stories that deliver it${must === "error" ? ", or give the reason it is left out" : ""}.` }
         : { level: "warning", where: r.id, message: `${r.priority === "should" ? "Should" : "Could"} requirement ${r.id} is delivered by no story.` },
     );
+}
+
+/** A component name as stories write it, for comparing: no case, no type word, no spaces. */
+function componentKey(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:(?:record-triggered |scheduled |autolaunched |screen )?flow|apex class|apex trigger|apex|trigger|class|custom object|object|custom field|field|permission set group|permission set|page layout|layout|lightning web component|lwc|lightning page|flexipage|named credential|report|dashboard)\s*:?\s+/, "")
+    .replace(/\s+\((?:flow|apex|class|trigger|object|field|lwc)\)$/, "")
+    .replace(/\s+/g, "");
+}
+
+/**
+ * Whether two names name the same component: the same key, or a field named with its object on
+ * one side and alone on the other (Policy__c.Renewal_Date__c, Renewal_Date__c).
+ */
+export function sameComponent(a: string, b: string): boolean {
+  const [x, y] = [componentKey(a), componentKey(b)];
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const field = (k: string) => k.slice(k.lastIndexOf(".") + 1);
+  return x.includes(".") !== y.includes(".") && field(x) === field(y);
+}
+
+/** For each story, the stories it waits for, directly or through others. */
+function dependencyClosure(backlog: Backlog): Map<string, Set<string>> {
+  const edges = new Map(allStories(backlog).map(({ story }) => [story.id, dependencyIds(story)]));
+  const memo = new Map<string, Set<string>>();
+  const reach = (id: string, seen: Set<string>): Set<string> => {
+    const known = memo.get(id);
+    if (known) return known;
+    const out = new Set<string>();
+    for (const dep of edges.get(id) ?? []) {
+      if (seen.has(dep)) continue; // a cycle, reported on its own
+      out.add(dep);
+      for (const x of reach(dep, new Set([...seen, dep]))) out.add(x);
+    }
+    memo.set(id, out);
+    return out;
+  };
+  for (const id of edges.keys()) reach(id, new Set([id]));
+  return memo;
+}
+
+/**
+ * The build order, checked on what the stories say they build and use: a story that uses what
+ * another builds depends on it; two stories that build the same component are ordered; a story
+ * that waits for a later layer says why. Won't-have stories build nothing: they are not delivered.
+ */
+export function orderFindings(backlog: Backlog): Finding[] {
+  const findings: Finding[] = [];
+  const stories = allStories(backlog).filter(({ epic, story }) => !isWont(epic, story)).map(({ story }) => story);
+  const closure = dependencyClosure(backlog);
+  const waitsFor = (a: Story, b: Story) => closure.get(a.id)?.has(b.id) ?? false;
+  const builders = (name: string, not: Story) => stories.filter((y) => y !== not && (y.builds ?? []).some((b) => sameComponent(b, name)));
+
+  for (const x of stories) {
+    for (const used of new Set(x.uses ?? [])) {
+      const by = builders(used, x);
+      if (!by.length || by.some((y) => waitsFor(x, y))) continue;
+      const before = by.filter((y) => !waitsFor(y, x));
+      findings.push(
+        before.length
+          ? {
+              level: "warning",
+              where: x.id,
+              message: `${x.id} uses ${used}, which ${before.map((y) => y.id).join(" and ")} ${before.length === 1 ? "builds" : "build"}, ${MISSING_DEPENDENCY}: add {"id": "${before[0]!.id}", "reason": "builds ${used}"} to its dependsOn.`,
+            }
+          : { level: "warning", where: x.id, message: `${x.id} uses ${used}, which only ${by.map((y) => y.id).join(" and ")} ${by.length === 1 ? "builds" : "build"}, after ${x.id}: build it in ${x.id} or before it.` },
+      );
+    }
+    const layer = x.layer ? LAYERS.indexOf(x.layer) : -1;
+    for (const id of dependencyIds(x)) {
+      const y = stories.find((s) => s.id === id);
+      if (!y?.layer || layer < 0 || LAYERS.indexOf(y.layer) <= layer || dependencyReason(x, id)) continue;
+      findings.push({
+        level: "warning",
+        where: x.id,
+        message: `${x.id} (${layerName(x.layer!)}) depends on ${id} (${layerName(y.layer)}), a later layer of the build order: give the reason in its dependsOn, or move the work to the right story.`,
+      });
+    }
+  }
+  // Two stories that build the same component, neither waiting for the other.
+  const pairs = new Set<string>();
+  stories.forEach((a, i) => {
+    for (const name of new Set(a.builds ?? [])) {
+      for (const b of stories.slice(i + 1)) {
+        if (!(b.builds ?? []).some((n) => sameComponent(n, name)) || waitsFor(a, b) || waitsFor(b, a) || pairs.has(`${a.id}>${b.id}`)) continue;
+        pairs.add(`${a.id}>${b.id}`);
+        findings.push({
+          level: "warning",
+          where: b.id,
+          message: `${a.id} and ${b.id} both build ${name}, and neither depends on the other: make ${b.id} depend on ${a.id}, or build it in one story.`,
+        });
+      }
+    }
+  });
+  return findings;
+}
+
+/** A component the design adds, changes or retires, by the names a story may give it. */
+export interface DesignComponent {
+  label: string;
+  names: string[];
+}
+
+/** The design's components that no story (but a won't-have one) builds. */
+export function designCoverage(backlog: Backlog, components: readonly DesignComponent[]): Finding[] {
+  const built = allStories(backlog)
+    .filter(({ epic, story }) => !isWont(epic, story))
+    .flatMap(({ story }) => story.builds ?? []);
+  return components
+    .filter((c) => !c.names.some((n) => built.some((b) => sameComponent(b, n))))
+    .map((c) => ({ level: "warning" as const, where: "design", message: `The design's ${c.label} is built by no story: name it in the builds of the story that does, or say in gaps or open questions why it is left out.` }));
 }
 
 /** Each dependency cycle between stories, as the ids along it with the first repeated at the end. */

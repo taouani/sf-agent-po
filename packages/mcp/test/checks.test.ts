@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { ContextRepository, Database } from "@sf-agent-po/core";
 import { checkRules, contextLanguage, detectLanguage, languageFinding, wordsPattern } from "../src/checks.js";
-import { backlogToMarkdown, checkBacklog, checkRequirements, coverageFindings, dependencyIds, dependencyLine, dependencyReason, mapBacklogText, type Backlog } from "../src/index.js";
+import {
+  backlogToMarkdown,
+  checkBacklog,
+  checkRequirements,
+  coverageFindings,
+  dependencyIds,
+  dependencyLine,
+  dependencyReason,
+  designCoverage,
+  mapBacklogText,
+  MISSING_DEPENDENCY,
+  orderFindings,
+  sameComponent,
+  type Backlog,
+} from "../src/index.js";
 import type { Requirement } from "@sf-agent-po/core";
 
 const doc = (id: string, title: string, content: string) => ({ id, kind: "other" as const, title, source: "x", content, metadata: {}, masked: true, addedAt: "", updatedAt: "" });
@@ -259,6 +273,55 @@ describe("build order", () => {
     expect(found).toContain("warning E1: Depends on E2, which is listed after it: list the epics in build order.");
     expect(found).toContain("error E1: An epic cannot depend on itself.");
     expect(found).toContain("error E2: Depends on E7, which is not an epic of this backlog.");
+  });
+
+  it("names a component the same way with or without its type word or object", () => {
+    expect(sameComponent("Flow Policy_Renewal", "policy_renewal")).toBe(true);
+    expect(sameComponent("Policy_Renewal (flow)", "Policy_Renewal")).toBe(true);
+    expect(sameComponent("Policy__c.Renewal_Date__c", "Renewal_Date__c")).toBe(true);
+    expect(sameComponent("Policy__c.Renewal_Date__c", "Claim__c.Renewal_Date__c")).toBe(false);
+    expect(sameComponent("Policy__c", "Policy__c.Renewal_Date__c")).toBe(false);
+    expect(sameComponent("", "")).toBe(false);
+  });
+
+  it("finds a missing dependency, a dependency on a later layer with no reason, and two stories building one component", () => {
+    const backlog = {
+      title: "Renewals",
+      epics: [
+        epic("E1", [
+          story("S1", { layer: "data-model", builds: ["Policy__c.Renewal_Date__c"] }),
+          story("S2", { layer: "data-model", builds: ["Renewal_Date__c"] }),
+          story("S7", { layer: "data-model", dependsOn: ["S3"] }),
+        ]),
+        epic("E2", [
+          story("S3", { layer: "automation", builds: ["Flow Policy_Renewal"], uses: ["Policy__c.Renewal_Date__c"], dependsOn: [{ id: "S1", reason: "creates the field" }] }),
+          story("S4", { layer: "ui", uses: ["Renewal_Date__c", "Policy_Renewal"] }),
+          story("S5", { layer: "ui", uses: ["Policy_Renewal"], priority: "wont", builds: ["Policy__c.Renewal_Date__c"] }),
+        ]),
+      ],
+    } as Backlog;
+    const found = orderFindings(backlog).map((f) => `${f.where}: ${f.message}`);
+    expect(found).toEqual([
+      "S7: S7 (Data model) depends on S3 (Automation and logic), a later layer of the build order: give the reason in its dependsOn, or move the work to the right story.",
+      `S4: S4 uses Renewal_Date__c, which S1 and S2 build, ${MISSING_DEPENDENCY}: add {"id": "S1", "reason": "builds Renewal_Date__c"} to its dependsOn.`,
+      `S4: S4 uses Policy_Renewal, which S3 builds, ${MISSING_DEPENDENCY}: add {"id": "S3", "reason": "builds Policy_Renewal"} to its dependsOn.`,
+      "S2: S1 and S2 both build Policy__c.Renewal_Date__c, and neither depends on the other: make S2 depend on S1, or build it in one story.",
+    ]);
+    // S3 uses the field S1 builds and depends on it: fine. The won't-have S5 is not checked.
+    expect(found.some((f) => f.startsWith("S3") || f.startsWith("S5"))).toBe(false);
+    // Through another story counts: S6 waits for S3, which waits for S1.
+    backlog.epics[1]!.stories.push(story("S6", { layer: "ui", uses: ["Policy__c.Renewal_Date__c"], dependsOn: ["S3"] }) as never);
+    expect(orderFindings(backlog).some((f) => f.where === "S6")).toBe(false);
+  });
+
+  it("lists the design's components that no story builds", () => {
+    const backlog = { title: "T", epics: [epic("E1", [story("S1", { builds: ["Policy__c.Renewal_Date__c", "A1"] }), story("S2", { builds: ["Claim__c"], priority: "wont" })])] } as Backlog;
+    const found = designCoverage(backlog, [
+      { label: "new field Policy__c.Renewal_Date__c", names: ["Policy__c.Renewal_Date__c"] },
+      { label: "new automation A1 Renewal_Reminder", names: ["A1", "Renewal_Reminder"] },
+      { label: "new object Claim__c", names: ["Claim__c"] },
+    ]);
+    expect(found.map((f) => f.message)).toEqual(["The design's new object Claim__c is built by no story: name it in the builds of the story that does, or say in gaps or open questions why it is left out."]);
   });
 
   it("masks what builds, uses and the dependency reasons say, and keeps the ids", () => {
