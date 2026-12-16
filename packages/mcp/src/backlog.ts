@@ -51,7 +51,7 @@ export const storySchema = z.object({
   priority: z.enum(PRIORITIES).optional().describe("MoSCoW priority."),
   storyPoints: z.number().int().positive().optional(),
   labels,
-  dependsOn: z.array(localId).optional().describe("Ids of stories that must be done first."),
+  dependsOn: z.array(localId).optional().describe("Ids of stories that must be done first, because they build what this story uses. Give the reason of each in technicalNotes."),
   requirementIds: requirementIds.describe("Ids of the confirmed requirements this story delivers, such as R1."),
   sourceIds: sourceIds.describe("Context document ids this story comes from."),
   jiraKey,
