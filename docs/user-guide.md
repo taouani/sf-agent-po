@@ -199,7 +199,7 @@ Input review can be turned off for a context ("turn input review off for renewal
 | --- | --- | --- |
 | `sa_high_level_design` | Solution Architect | Requirements, scope (when an index exists), each section of the high-level design template, then the whole design |
 | `sa_detailed_design` | Solution Architect | Requirements, scope, each section of the detailed design (fitted to the existing metadata, with every acceptance criterion mapped to components and tests), then the whole design |
-| `po_backlog` | Product Owner | Requirements, scope (when an index exists), epics, the stories of each epic, then the whole backlog. With an index, epics and stories look up the org: stories name existing components by API name and mark the rest as new, and what the org lacks becomes enabler work |
+| `po_backlog` | Product Owner | Requirements, scope (when an index exists), epics, the stories of each epic, then the whole backlog. The backlog follows the Salesforce build order: a foundation epic first (data model, security, shared setup), then the outcome epics, each story after the stories that build what it needs, with the reason of each dependency. With an index, epics and stories look up the org: stories name existing components by API name and mark the rest as new, and what the org lacks becomes enabler work |
 | `po_review_stories` | Product Owner | Reviews the Jira stories in the context for readiness and proposes rewrites and splits |
 
 Things worth knowing:

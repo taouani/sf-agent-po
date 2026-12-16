@@ -66,6 +66,11 @@ export function storiesOf(run: StepState["run"]): Record<string, Story[]> {
   return (run.steps.find((s) => s.step === "stories")?.answer as StoriesSaved | undefined)?.stories ?? {};
 }
 
+/** The first epic with no stories yet: the epics are written in the order the epics step gave them, the build order. */
+function nextEpic(epics: readonly EpicHead[], written: Record<string, Story[]>): EpicHead | undefined {
+  return epics.find((e) => !written[e.id]);
+}
+
 /** The backlog written so far: the epics, each with its stories (none yet for some). */
 function draftOf(run: StepState["run"], title = ""): Backlog {
   const stories = storiesOf(run);
@@ -143,8 +148,9 @@ export const epicsStep: StepDefinition<EpicsAnswer> = {
     const confirmed = confirmedOf(s);
     const docs = s.kit.contexts.documents(s.context);
     return [
-      "Group the work into epics, by business outcome. Each epic cites the confirmed requirements its stories will deliver: together, the epics should cover every Must requirement. You write the stories of each epic at the next step.",
-      ["Epics", "Salesforce enabler work", "Traceability", "Priorities", "Stable ids"].map(practice).join("\n"),
+      "Group the work into epics, by business outcome, with a foundation epic first when the work adds or changes objects, fields or access. Each epic cites the confirmed requirements its stories will deliver: together, the epics should cover every Must requirement. " +
+        "List the epics in build order, each after the epics whose stories it needs: you write their stories in this order at the next step, so a story can depend on the stories already written.",
+      ["Epics", "Salesforce build order", "Order", "Salesforce enabler work", "Traceability", "Priorities", "Stable ids"].map(practice).join("\n"),
       ...[industryBlock(s.industry).trim()].filter(Boolean),
       requirementsBlock(confirmed, "each epic"),
       ...earlierWork(s),
@@ -182,7 +188,7 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
     const epics = epicsOf(s.run);
     if (!epics.length) return 'The epics step failed, so there is no epic to write stories for. Tell the user, and start the workflow again with restart set to true once they have looked at it. Until then, any answer is sent back.';
     const written = storiesOf(s.run);
-    const next = epics.find((e) => !written[e.id]) ?? epics[epics.length - 1]!;
+    const next = nextEpic(epics, written) ?? epics[epics.length - 1]!;
     const confirmed = confirmedOf(s);
     const cited = confirmed.filter((r) => next.requirementIds?.includes(r.id));
     const done = epics.filter((e) => written[e.id]);
@@ -192,14 +198,15 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
       `Write the stories of epic ${next.id}, "${next.summary}", with their acceptance criteria. Outcome: ${next.outcome}${next.scopeNotes ? `\nScope: ${next.scopeNotes}` : ""}`,
       cited.length ? `Requirements this epic cites (each should be delivered by at least one of its stories):\n${requirementsToText(cited)}` : "This epic cites no requirement.",
       done.length
-        ? `Epics written so far (submit one again, with its epicId, to revise it before the last epic is written):\n${done.map((e) => `- ${e.id}: ${written[e.id]!.map((x) => x.id).join(", ")}`).join("\n")}`
+        ? `Stories written so far, in build order (a story of this epic that uses what one of them builds depends on it; submit an epic again, with its epicId, to revise it before the last epic is written):\n${done.map((e) => `- ${e.id}: ${written[e.id]!.map((x) => `${x.id} ${x.summary}`).join("; ")}`).join("\n")}`
         : "No story is written yet.",
       [
-        "Submit one epic at a time, in any order: this one is a suggestion. Story ids must be unique across the backlog.",
+        "Submit one epic at a time, in the order of the epics. Story ids must be unique across the backlog.",
+        "List this epic's stories in build order, each after the stories it depends on, and give the reason of each dependency in the technical notes.",
         "A story may depend on a story of an epic not written yet: that is a warning until the last epic is written, when every dependency must name a story of the backlog.",
       ].join(" "),
       ...(later.length ? [`Epics after this one: ${later.map((e) => e.id).join(", ")}.`] : ["This is the last epic: the step passes once its stories pass."]),
-      ["Stories", "INVEST", "Definition of Ready", "Acceptance criteria", "Non-functional requirements", "Open questions", "Dependencies", "Traceability", "Design alignment", "Stable ids"].map(practice).join("\n"),
+      ["Stories", "INVEST", "Salesforce build order", "Order", "Enabler stories", "Definition of Ready", "Acceptance criteria", "Non-functional requirements", "Open questions", "Dependencies", "Traceability", "Design alignment", "Stable ids"].map(practice).join("\n"),
       ...[industryBlock(s.industry).trim()].filter(Boolean),
       requirementsBlock(confirmed, "each story"),
       ...earlierWork(s),
@@ -216,6 +223,13 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
         kind: "retry",
         attempt: true,
         findings: [error("epicId", epics.length ? `${answer.epicId} is not an epic of this backlog: use one of ${epics.map((e) => e.id).join(", ")}.` : "The epics step failed, so there is no epic to write stories for.")],
+      };
+    const first = nextEpic(epics, storiesOf(s.run));
+    if (first && first !== epic && !storiesOf(s.run)[epic.id])
+      return {
+        kind: "retry",
+        attempt: true,
+        findings: [error("epicId", `Write the epics in build order: ${first.id} comes before ${epic.id}. Submit the stories of ${first.id} first.`)],
       };
     const confirmed = confirmedOf(s);
     const masked = (await maskBacklogFields(s.kit.masker, s.context, { title: "", epics: [{ ...epic, stories: answer.stories }] })).backlog.epics[0]!.stories;
