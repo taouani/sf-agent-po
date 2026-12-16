@@ -12,7 +12,7 @@ export interface BuildLayer {
 
 export const BUILD_LAYERS: readonly BuildLayer[] = [
   { id: "data-model", name: "Data model", holds: "objects, fields, record types, picklists and global value sets, relationships, validation rules" },
-  { id: "security", name: "Security and access", holds: "permission sets and groups, field-level security, the sharing model and sharing rules, and shared setup such as named credentials" },
+  { id: "security", name: "Security and access", holds: "object and field access in permission sets and groups, the sharing model and sharing rules, and shared setup such as named credentials" },
   { id: "automation", name: "Automation and logic", holds: "record-triggered, scheduled and autolaunched flows, Apex classes and triggers, platform events, in their order of execution" },
   { id: "ui", name: "User interface", holds: "page layouts, Lightning record and app pages, Lightning web components, quick actions, screen flows" },
   { id: "integration", name: "Integrations", holds: "APIs, callouts, external services, middleware mappings" },

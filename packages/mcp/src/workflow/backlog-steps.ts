@@ -115,7 +115,7 @@ function orgBlock(s: StepState, what: "epics" | "stories"): string[] {
     : `Indexed: ${sources.map((x) => x.source).join(", ")}.`;
   return [
     what === "epics"
-      ? `${scope} Look up what the requirements touch with metadata_search and metadata_component. A field or object the org lacks belongs in the epic whose stories need it first; shared enabler work (permission sets, integration setup, data migration) may be an epic of its own.`
+      ? `${scope} Look up what the requirements touch with metadata_search and metadata_component. A field or object the org lacks belongs in the foundation epic, with the access to it and the shared setup (permission sets, integration setup); data migration and go-live work may be an epic of their own.`
       : `${scope} Before writing a story's technical notes, look up the components it changes with metadata_component (metadata_search to find them), and name an existing one by its API name as the index has it. Say "new" only for one that neither the index, an input nor the design shows; for a type the index does not hold (${INDEXED_TYPES.join(", ")} are held), go by the inputs and the design. Where a design says otherwise than the org, follow the design and raise an open question.`,
   ];
 }
@@ -132,6 +132,16 @@ function undelivered(epic: EpicHead, stories: readonly Story[]): Finding[] {
   return (epic.requirementIds ?? [])
     .filter((id) => !delivered.has(id))
     .map((id) => ({ level: "warning" as const, where: epic.id, message: `${epic.id} cites ${id}, but none of its stories delivers it: cite it in the story that does, or leave it to another epic.` }));
+}
+
+/** The stories of an epic listed before a story of the same epic they depend on: the epic's stories go in build order. */
+function outOfOrder(stories: readonly Story[]): Finding[] {
+  const at = new Map(stories.map((x, i) => [x.id, i]));
+  return stories.flatMap((x, i) =>
+    [...new Set(x.dependsOn ?? [])]
+      .filter((dep) => (at.get(dep) ?? -1) > i)
+      .map((dep) => ({ level: "warning" as const, where: x.id, message: `${x.id} depends on ${dep}, which is listed after it: list the epic's stories in build order, each after the stories it depends on.` })),
+  );
 }
 
 /** Warnings and infos about one epic's own items: the rest of the draft was checked when it was written. */
@@ -203,7 +213,7 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
       [
         "Submit one epic at a time, in the order of the epics. Story ids must be unique across the backlog.",
         "List this epic's stories in build order, each after the stories it depends on, and give the reason of each dependency in the technical notes.",
-        "A story may depend on a story of an epic not written yet: that is a warning until the last epic is written, when every dependency must name a story of the backlog.",
+        "A story may depend on a story of an epic not written yet, though it should be rare: it means the epics are out of build order. It is a warning until the last epic is written, when every dependency must name a story of the backlog.",
       ].join(" "),
       ...(later.length ? [`Epics after this one: ${later.map((e) => e.id).join(", ")}.`] : ["This is the last epic: the step passes once its stories pass."]),
       ["Stories", "INVEST", "Salesforce build order", "Order", "Enabler stories", "Definition of Ready", "Acceptance criteria", "Non-functional requirements", "Open questions", "Dependencies", "Traceability", "Design alignment", "Stable ids"].map(practice).join("\n"),
@@ -224,16 +234,17 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
         attempt: true,
         findings: [error("epicId", epics.length ? `${answer.epicId} is not an epic of this backlog: use one of ${epics.map((e) => e.id).join(", ")}.` : "The epics step failed, so there is no epic to write stories for.")],
       };
-    const first = nextEpic(epics, storiesOf(s.run));
-    if (first && first !== epic && !storiesOf(s.run)[epic.id])
+    const before = storiesOf(s.run);
+    const first = nextEpic(epics, before);
+    // Which epic comes next is not the answer's content: sent back without using an attempt.
+    if (first && first.id !== epic.id && !before[epic.id])
       return {
         kind: "retry",
-        attempt: true,
+        attempt: false,
         findings: [error("epicId", `Write the epics in build order: ${first.id} comes before ${epic.id}. Submit the stories of ${first.id} first.`)],
       };
     const confirmed = confirmedOf(s);
     const masked = (await maskBacklogFields(s.kit.masker, s.context, { title: "", epics: [{ ...epic, stories: answer.stories }] })).backlog.epics[0]!.stories;
-    const before = storiesOf(s.run);
     const written = { ...before, [epic.id]: masked };
     // Every epic, those not written yet with no stories: an id is checked against the epics' too.
     const draft: Backlog = { title: "", epics: epics.map((e) => ({ ...e, stories: written[e.id] ?? [] })) };
@@ -247,6 +258,7 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
       ? checked.filter(about(new Set([epic.id, ...masked.map((x) => x.id)])))
       : checked.map((f): Finding => (f.message.includes(NOT_WRITTEN) ? { ...f, level: "error", message: f.message.replace(/: it must be .*$/, ": every dependency must name a story of the backlog.") } : f));
     for (const e of left.length ? [epic] : epics) findings.push(...undelivered(e, written[e.id] ?? []));
+    findings.push(...outOfOrder(masked));
     if (findings.some((f) => f.level === "error")) return { kind: "retry", attempt: true, findings };
 
     const saved: StoriesSaved = { stories: written };
