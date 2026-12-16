@@ -233,7 +233,7 @@ export async function maskBacklogFields(masker: Masker, context: string, backlog
 /**
  * The stories in build order: each after the stories it depends on; among those ready, the
  * earlier epic first, then the earlier layer, then the order written. Won't-have stories are
- * not built, and stories in a cycle (an error of the check) come last, as written.
+ * not built; a cycle (an error of the check) is broken at its best-placed story.
  */
 export function buildSequence(backlog: Backlog): string[] {
   const live = allStories(backlog).filter(({ epic, story }) => !isWont(epic, story));
@@ -249,11 +249,8 @@ export function buildSequence(backlog: Backlog): string[] {
   const out: string[] = [];
   while (waiting.size) {
     const ready = [...waiting].filter(([, deps]) => !deps.size).map(([id]) => id);
-    if (!ready.length) {
-      out.push(...[...waiting.keys()].sort(before));
-      break;
-    }
-    const next = ready.sort(before)[0]!;
+    // A cycle (an error of the check) is broken at its best-placed story, so what waits for it still comes after.
+    const next = (ready.length ? ready : [...waiting.keys()]).sort(before)[0]!;
     out.push(next);
     waiting.delete(next);
     for (const deps of waiting.values()) deps.delete(next);
@@ -266,7 +263,12 @@ const hasLayers = (backlog: Backlog) => allStories(backlog).some(({ story }) => 
 
 /** The backlog with its sequence, and each epic's stories in it (won't-have ones last, as written). */
 export function inBuildOrder(backlog: Backlog): Backlog {
-  if (!hasLayers(backlog)) return backlog;
+  if (!hasLayers(backlog)) {
+    // A sequence the backlog no longer supports (given by hand, or kept from a version with layers) is dropped.
+    if (!backlog.sequence) return backlog;
+    const { sequence: _, ...rest } = backlog;
+    return rest;
+  }
   const sequence = buildSequence(backlog);
   const at = new Map(sequence.map((id, i) => [id, i]));
   const place = (s: Story) => at.get(s.id) ?? Number.MAX_SAFE_INTEGER;
@@ -582,46 +584,65 @@ export function coverageFindings(backlog: Backlog, requirements: readonly Requir
     );
 }
 
-/** A component name as stories write it, for comparing: no case, no type word, no spaces. */
-function componentKey(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/^(?:(?:record-triggered |scheduled |autolaunched |screen )?flow|apex class|apex trigger|apex|trigger|class|custom object|object|custom field|field|permission set group|permission set|page layout|layout|lightning web component|lwc|lightning page|flexipage|named credential|report|dashboard)\s*:?\s+/, "")
-    .replace(/\s+\((?:flow|apex|class|trigger|object|field|lwc)\)$/, "")
-    .replace(/\s+/g, "");
+/** Type words stories write before a name, by the Metadata API type they mean. */
+const TYPE_WORDS: [RegExp, string][] = [
+  [/^(?:(?:record-triggered|scheduled|autolaunched|screen)\s+)?flow$/, "flow"],
+  [/^(?:apex\s*class|apex|class)$/, "apexclass"],
+  [/^(?:apex\s*trigger|trigger)$/, "apextrigger"],
+  [/^(?:custom\s*object|object)$/, "customobject"],
+  [/^(?:custom\s*field|field)$/, "customfield"],
+  [/^permission\s*set\s*group$/, "permissionsetgroup"],
+  [/^permission\s*set$/, "permissionset"],
+  [/^(?:page\s*)?layout$/, "layout"],
+  [/^(?:lightning\s*web\s*component|lwc|lightning\s*component\s*bundle)$/, "lwc"],
+  [/^(?:lightning\s*page|flexi\s*page)$/, "flexipage"],
+  [/^named\s*credential$/, "namedcredential"],
+  [/^report$/, "report"],
+  [/^dashboard$/, "dashboard"],
+];
+const TYPE_PREFIX = /^((?:(?:record-triggered|scheduled|autolaunched|screen)\s+)?flow|apex\s*class|apex\s*trigger|apex|class|trigger|custom\s*object|object|custom\s*field|field|permission\s*set\s*group|permission\s*set|page\s*layout|layout|lightning\s*web\s*component|lightning\s*component\s*bundle|lwc|lightning\s*page|flexi\s*page|named\s*credential|report|dashboard)\s*:?\s+(?=\S)/;
+
+/** A component name as stories write it, for comparing: its type when it gives one, and its name without case or spaces. */
+function componentKey(written: string): { type?: string; name: string } {
+  let text = written.trim().toLowerCase();
+  let type: string | undefined;
+  const prefix = TYPE_PREFIX.exec(text);
+  const suffix = /\s+\((flow|apex|class|trigger|object|field|lwc)\)$/.exec(text);
+  const word = prefix?.[1] ?? suffix?.[1];
+  if (word) {
+    type = TYPE_WORDS.find(([re]) => re.test(word.replace(/\s+/g, " ")))?.[1];
+    text = prefix ? text.slice(prefix[0].length) : text.slice(0, suffix!.index);
+  }
+  return { type, name: text.replace(/\s+/g, "") };
 }
 
 /**
- * Whether two names name the same component: the same key, or a field named with its object on
- * one side and alone on the other (Policy__c.Renewal_Date__c, Renewal_Date__c).
+ * Whether two names name the same component: the same name, and the same type when both give
+ * one. A field is named with its object (Policy__c.Renewal_Date__c): a name alone is not taken
+ * for a field, since a lookup is often named like the object it points to.
  */
 export function sameComponent(a: string, b: string): boolean {
   const [x, y] = [componentKey(a), componentKey(b)];
-  if (!x || !y) return false;
-  if (x === y) return true;
-  const field = (k: string) => k.slice(k.lastIndexOf(".") + 1);
-  return x.includes(".") !== y.includes(".") && field(x) === field(y);
+  return !!x.name && x.name === y.name && (!x.type || !y.type || x.type === y.type);
 }
 
 /** For each story, the stories it waits for, directly or through others. */
 function dependencyClosure(backlog: Backlog): Map<string, Set<string>> {
   const edges = new Map(allStories(backlog).map(({ story }) => [story.id, dependencyIds(story)]));
-  const memo = new Map<string, Set<string>>();
-  const reach = (id: string, seen: Set<string>): Set<string> => {
-    const known = memo.get(id);
-    if (known) return known;
-    const out = new Set<string>();
-    for (const dep of edges.get(id) ?? []) {
-      if (seen.has(dep)) continue; // a cycle, reported on its own
-      out.add(dep);
-      for (const x of reach(dep, new Set([...seen, dep]))) out.add(x);
+  const out = new Map<string, Set<string>>();
+  for (const id of edges.keys()) {
+    const seen = new Set<string>();
+    const todo = [...(edges.get(id) ?? [])];
+    while (todo.length) {
+      const dep = todo.pop()!;
+      if (seen.has(dep)) continue;
+      seen.add(dep);
+      todo.push(...(edges.get(dep) ?? []));
     }
-    memo.set(id, out);
-    return out;
-  };
-  for (const id of edges.keys()) reach(id, new Set([id]));
-  return memo;
+    seen.delete(id);
+    out.set(id, seen);
+  }
+  return out;
 }
 
 /**
@@ -637,7 +658,9 @@ export function orderFindings(backlog: Backlog): Finding[] {
   const builders = (name: string, not: Story) => stories.filter((y) => y !== not && (y.builds ?? []).some((b) => sameComponent(b, name)));
 
   for (const x of stories) {
-    for (const used of new Set(x.uses ?? [])) {
+    // Once each, however it is spelled; what the story builds itself is not waited for.
+    const uses = (x.uses ?? []).filter((u, i, all) => all.findIndex((v) => sameComponent(v, u)) === i && !(x.builds ?? []).some((b) => sameComponent(b, u)));
+    for (const used of uses) {
       const by = builders(used, x);
       if (!by.length || by.some((y) => waitsFor(x, y))) continue;
       const before = by.filter((y) => !waitsFor(y, x));

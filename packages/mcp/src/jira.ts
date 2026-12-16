@@ -22,6 +22,7 @@ import {
   maskBacklog,
   saveBacklog,
   dependencyIds,
+  LAYERS,
   type Story,
   storyDescription,
 } from "./backlog.js";
@@ -123,7 +124,7 @@ interface PlannedItem {
 }
 
 /** Labels the publisher sets itself; replaced on every update. */
-const MANAGED_LABEL = /^(sf-agent-po|spike|moscow-.+|layer-.+)$/;
+const MANAGED_LABEL = new RegExp(`^(sf-agent-po|spike|moscow-.+|layer-(?:${LAYERS.join("|")}))$`);
 
 /** On update, keeps labels added in Jira and replaces the ones this backlog set before. */
 export function mergeLabels(current: string[], previous: string[] | undefined, ours: string[]): string[] {

@@ -446,7 +446,7 @@ describe("workflow tools", () => {
     expect(due.text).toContain("attempt 2 of 3");
     expect(due.text).toContain("ERROR [S1] Depends on S3, which is not a story written so far: every dependency must name a story of the backlog.");
     // Once every epic is written, a story that uses what another builds must depend on it.
-    expect(due.text).toContain('ERROR [S4] S4 uses Renewal_Letter__c, which S1 builds, but does not depend on it: add {"id": "S1", "reason": "builds Renewal_Letter__c"} to its dependsOn. (Submit its epic again with the dependency.)');
+    expect(due.text).toContain('ERROR [S4] S4 uses Renewal_Letter__c, which S1 builds, but does not depend on it: add {"id": "S1", "reason": "builds Renewal_Letter__c"} to its dependsOn. (Submit epic E2 again with the dependency.)');
     const revised = await submit("stories", { epicId: "E1", stories: [story("S1", { requirementIds: ["R1"], builds: ["Renewal_Letter__c"] }), story("S2", { dependsOn: ["S1"], requirementIds: ["R1"] })] });
     expect(revised.text).toContain("The stories of E1 were revised");
     expect(runs.open("renewals", "po_backlog")!.steps[2]).toMatchObject({ status: "pending", attempts: 2 });

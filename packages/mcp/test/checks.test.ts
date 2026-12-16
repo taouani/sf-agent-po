@@ -278,10 +278,16 @@ describe("build order", () => {
     expect(found).toContain("error E2: Depends on E7, which is not an epic of this backlog.");
   });
 
-  it("names a component the same way with or without its type word or object", () => {
+  it("names a component the same way with or without its type word, but not two types, nor a field without its object", () => {
     expect(sameComponent("Flow Policy_Renewal", "policy_renewal")).toBe(true);
     expect(sameComponent("Policy_Renewal (flow)", "Policy_Renewal")).toBe(true);
-    expect(sameComponent("Policy__c.Renewal_Date__c", "Renewal_Date__c")).toBe(true);
+    expect(sameComponent("CustomField Account.VIP__c", "Custom Field account.vip__c")).toBe(true);
+    expect(sameComponent("ApexClass RenewalService", "Apex class RenewalService")).toBe(true);
+    expect(sameComponent("Report Renewals", "Dashboard Renewals")).toBe(false);
+    expect(sameComponent("Flow Renewal", "Apex class Renewal")).toBe(false);
+    // A lookup is often named like the object it points to: a name alone is not a field.
+    expect(sameComponent("Policy__c.Renewal_Date__c", "Renewal_Date__c")).toBe(false);
+    expect(sameComponent("Claim__c.Policy__c", "Policy__c")).toBe(false);
     expect(sameComponent("Policy__c.Renewal_Date__c", "Claim__c.Renewal_Date__c")).toBe(false);
     expect(sameComponent("Policy__c", "Policy__c.Renewal_Date__c")).toBe(false);
     expect(sameComponent("", "")).toBe(false);
@@ -293,12 +299,12 @@ describe("build order", () => {
       epics: [
         epic("E1", [
           story("S1", { layer: "data-model", builds: ["Policy__c.Renewal_Date__c"] }),
-          story("S2", { layer: "data-model", builds: ["Renewal_Date__c"] }),
+          story("S2", { layer: "data-model", builds: ["Custom Field Policy__c.Renewal_Date__c"] }),
           story("S7", { layer: "data-model", dependsOn: ["S3"] }),
         ]),
         epic("E2", [
           story("S3", { layer: "automation", builds: ["Flow Policy_Renewal"], uses: ["Policy__c.Renewal_Date__c"], dependsOn: [{ id: "S1", reason: "creates the field" }] }),
-          story("S4", { layer: "ui", uses: ["Renewal_Date__c", "Policy_Renewal"] }),
+          story("S4", { layer: "ui", uses: ["Policy__c.Renewal_Date__c", "policy__c.renewal_date__c", "Policy_Renewal"] }),
           story("S5", { layer: "ui", uses: ["Policy_Renewal"], priority: "wont", builds: ["Policy__c.Renewal_Date__c"] }),
         ]),
       ],
@@ -306,7 +312,7 @@ describe("build order", () => {
     const found = orderFindings(backlog).map((f) => `${f.where}: ${f.message}`);
     expect(found).toEqual([
       "S7: S7 (Data model) depends on S3 (Automation and logic), a later layer of the build order: give the reason in its dependsOn, or move the work to the right story.",
-      `S4: S4 uses Renewal_Date__c, which S1 and S2 build, ${MISSING_DEPENDENCY}: add {"id": "S1", "reason": "builds Renewal_Date__c"} to its dependsOn.`,
+      `S4: S4 uses Policy__c.Renewal_Date__c, which S1 and S2 build, ${MISSING_DEPENDENCY}: add {"id": "S1", "reason": "builds Policy__c.Renewal_Date__c"} to its dependsOn.`,
       `S4: S4 uses Policy_Renewal, which S3 builds, ${MISSING_DEPENDENCY}: add {"id": "S3", "reason": "builds Policy_Renewal"} to its dependsOn.`,
       "S2: S1 and S2 both build Policy__c.Renewal_Date__c, and neither depends on the other: make S2 depend on S1, or build it in one story.",
     ]);
@@ -315,6 +321,17 @@ describe("build order", () => {
     // Through another story counts: S6 waits for S3, which waits for S1.
     backlog.epics[1]!.stories.push(story("S6", { layer: "ui", uses: ["Policy__c.Renewal_Date__c"], dependsOn: ["S3"] }) as never);
     expect(orderFindings(backlog).some((f) => f.where === "S6")).toBe(false);
+  });
+
+  it("does not ask a story to wait for what it builds itself, and reads dependencies through a cycle", () => {
+    const self = { title: "T", epics: [epic("E1", [story("S1", { builds: ["X__c"], uses: ["X__c"] }), story("S2", { builds: ["X__c"] })])] } as Backlog;
+    expect(orderFindings(self).map((f) => f.message)).toEqual(["S1 and S2 both build X__c, and neither depends on the other: make S2 depend on S1, or build it in one story."]);
+    // S1 and S2 wait for each other (an error of its own); S3 waits for S1 through S2.
+    const loop = {
+      title: "T",
+      epics: [epic("E1", [story("S1", { builds: ["X__c"], dependsOn: ["S2"] }), story("S2", { uses: ["X__c"], dependsOn: ["S1"] }), story("S3", { uses: ["X__c"], dependsOn: ["S2"] })])],
+    } as Backlog;
+    expect(orderFindings(loop)).toEqual([]);
   });
 
   it("lists the design's components that no story builds", () => {

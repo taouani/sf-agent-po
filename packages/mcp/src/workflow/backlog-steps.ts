@@ -302,7 +302,7 @@ export const storiesStep: StepDefinition<StoriesAnswer> = {
             f.message.includes(NOT_WRITTEN)
               ? { ...f, level: "error", message: f.message.replace(/: it must be .*$/, ": every dependency must name a story of the backlog.") }
               : f.message.includes(MISSING_DEPENDENCY)
-                ? { ...f, level: "error", message: `${f.message} (Submit its epic again with the dependency.)` }
+                ? { ...f, level: "error", message: `${f.message} (Submit epic ${epics.find((e) => written[e.id]?.some((x) => x.id === f.where))?.id ?? epic.id} again with the dependency.)` }
                 : f,
           ),
           ...designCoverage(draft, designComponents(s)),
