@@ -34,3 +34,5 @@ Load the scenario with `context_add_file` on `inputs/` into a context such as `i
 - [ ] Personas are specific (Policyholder, Renewals agent, Security officer), not "user".
 - [ ] A spike covers PAS API performance at peak, or the quote caching approach.
 - [ ] `backlog_save` reports no errors.
+- [ ] Stories follow the Salesforce build order: the objects and fields, and the access to them, come before the automation, screens and integrations that use them (an earlier story, a foundation epic, or a dependency).
+- [ ] Every story that uses what another story builds depends on it, and each dependency says why.

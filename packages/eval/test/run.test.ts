@@ -92,7 +92,7 @@ describe("scenarios", () => {
     for (const s of luxury) expect(s.sections.map((x) => x.task)).toEqual(["sa_high_level_design", "po_backlog"]);
     expect(insurance.sections.map((s) => [s.task, s.criteria.length])).toEqual([
       ["sa_high_level_design", 15],
-      ["po_backlog", 8],
+      ["po_backlog", 10],
     ]);
     expect(insurance.metadataDir).toBeDefined();
   });

@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AtlassianError, type AtlassianClient } from "@sf-agent-po/connectors";
 import { ContextRepository, Database, Masker, newVaultKey, Vault, type EntityDetector, type Span } from "@sf-agent-po/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApprovalServer, createServer, mergeLabels, requestDigest, saveArtifact, type ApprovalRequest, type Backlog, type Decision, type PublishRequest, type Reviewer, type Story } from "../src/index.js";
+import { ApprovalServer, createServer, mergeLabels, planSubtasks, requestDigest, saveArtifact, storyDescription, storyLabels, writeOrder, type ApprovalRequest, type Backlog, type Decision, type PublishRequest, type Reviewer, type Story } from "../src/index.js";
 
 const fakeModel =
   (names: readonly string[]): EntityDetector =>
@@ -560,6 +560,42 @@ describe("Jira sub-tasks", () => {
     const other = await call("backlog_save", { context: "acme", backlog: { ...backlog(input.id), title: "Other backlog" } });
     const otherId = /as (doc-\w+)/.exec(other.text)![1]!;
     expect((await call("jira_publish", { context: "acme", artifactId: otherId, projectKey: "PORT", subtaskMode: "per-story" })).text).toContain("No detailed design names this backlog in its scope");
+  });
+
+  it("writes the stories in build order, each with its sub-tasks, and shows a layered story's build order in Jira", () => {
+    const items = [
+      { id: "E1", level: "epic" as const },
+      { id: "S1", level: "story" as const },
+      { id: "S2", level: "story" as const },
+      { id: "E2", level: "epic" as const },
+      { id: "S3", level: "story" as const },
+      { id: "S1:flow:a", level: "subtask" as const, parentId: "S1" },
+      { id: "S3:flow:b", level: "subtask" as const, parentId: "S3" },
+    ];
+    expect(writeOrder(items, { sequence: ["S3", "S1", "S2"] }).map((x) => x.id)).toEqual(["E1", "E2", "S3", "S3:flow:b", "S1", "S1:flow:a", "S2"]);
+    expect(writeOrder(items, {}).map((x) => x.id)).toEqual(items.map((x) => x.id));
+
+    const b = backlog("doc-0000000001", (x) => {
+      Object.assign(x.epics[0]!.stories[1]!, { layer: "automation", builds: ["Flow VIP_Notify"], uses: ["Account.VIP__c"] });
+    });
+    const [s1, s2] = b.epics[0]!.stories;
+    expect(storyLabels(s2!)).toEqual(["sf-agent-po", "enabler", "layer-automation"]);
+    const text = JSON.stringify(storyDescription(s2!, b, new Map()));
+    for (const t of ["Waits for", "S1 Show the VIP flag: shows the flag", "Builds", "Flow VIP_Notify", "Uses", "Account.VIP__c", "Layer: Automation and logic"]) expect(text).toContain(t);
+    // A story written before the build order keeps its description: its issue is not updated for it.
+    const plain = JSON.stringify(storyDescription({ ...s1!, dependsOn: ["S2"] }, b, new Map()));
+    expect(plain).not.toContain("Waits for");
+  });
+
+  it("per change: a sub-task goes under the story that says it builds the component, before backlog order", () => {
+    const b = backlog("doc-0000000001", (x) => void (x.epics[0]!.stories[1]!.builds = ["CustomField Account.VIP__c"]));
+    const dd = ddFor("doc-0000000001");
+    dd.deployment.components[0]!.stories = ["S1", "S2"];
+    const plan = planSubtasks(b, dd as never, "VIP flag detailed design", () => undefined);
+    expect(plan.subtasks.map((t) => [t.summary, t.storyId, t.alsoFor])).toEqual([
+      ["Create field Account.VIP__c", "S2", ["S1"]],
+      ["Create flow VIP_Notify", "S1", []],
+    ]);
   });
 
   it("per change: one sub-task per component change, under the first published story that needs it, naming the others; a switch of mode leaves the extra ones alone", async () => {

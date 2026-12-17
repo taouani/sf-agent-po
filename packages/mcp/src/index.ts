@@ -27,7 +27,7 @@ export { artifactSource, getArtifact, KeyedLock, pageLink, saveArtifact, updateA
 export { registerPublishTools, unmaskStorage, type PublishKit } from "./publish.js";
 export { type JiraMapping } from "./artifacts.js";
 export { atlassianCall, decisionComment } from "./publish.js";
-export { mergeLabels, PartialPublishError, registerBacklogTools } from "./jira.js";
+export { mergeLabels, PartialPublishError, registerBacklogTools, storyLabels, writeOrder } from "./jira.js";
 export {
   backlogSchema,
   backlogToMarkdown,
@@ -43,6 +43,15 @@ export {
   uncoveredRequirements,
   dependencyIds,
   dependencyReason,
+  designCoverage,
+  buildSequence,
+  buildOrderTable,
+  backlogDiagrams,
+  inBuildOrder,
+  MISSING_DEPENDENCY,
+  orderFindings,
+  sameComponent,
+  type DesignComponent,
   dependencyLine,
   layerName,
   LAYERS,

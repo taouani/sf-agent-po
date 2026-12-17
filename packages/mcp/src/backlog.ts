@@ -8,6 +8,8 @@ import { z } from "zod";
 import { BUILD_LAYERS, type LayerId } from "./agents/build-order.js";
 import { hash, saveArtifact, type Artifact } from "./artifacts.js";
 import { checkRules, languageFinding, type OutputLanguage } from "./checks.js";
+import { label, table } from "./design/render.js";
+import type { DiagramGraph } from "@sf-agent-po/connectors";
 
 const localId = z
   .string()
@@ -133,6 +135,10 @@ export const backlogSchema = z.object({
     .max(40)
     .optional()
     .describe("Decisions taken for this backlog (scope, priority, approach, a choice between options), each with its reason."),
+  sequence: z
+    .array(localId)
+    .optional()
+    .describe("Set by the server: the story ids in build order, each after the stories it depends on. Leave it out."),
 });
 
 export type Backlog = z.infer<typeof backlogSchema>;
@@ -224,8 +230,58 @@ export async function maskBacklogFields(masker: Masker, context: string, backlog
   return { backlog: mapBacklogText(backlog, (t) => (first ? ((first = false), t) : byText.get(t)!)), hidden };
 }
 
-/** Saves a masked backlog as a versioned artifact: a new version when its content changed. */
-export function saveBacklog(contexts: ContextRepository, context: string, backlog: Backlog): Artifact {
+/**
+ * The stories in build order: each after the stories it depends on; among those ready, the
+ * earlier epic first, then the earlier layer, then the order written. Won't-have stories are
+ * not built; a cycle (an error of the check) is broken at its best-placed story.
+ */
+export function buildSequence(backlog: Backlog): string[] {
+  const live = allStories(backlog).filter(({ epic, story }) => !isWont(epic, story));
+  const ids = new Set(live.map(({ story }) => story.id));
+  const rank = new Map(
+    live.map(({ epic, story }, i) => [story.id, [backlog.epics.indexOf(epic), story.layer ? LAYERS.indexOf(story.layer) : LAYERS.length, i] as const]),
+  );
+  const before = (a: string, b: string) => {
+    const [x, y] = [rank.get(a)!, rank.get(b)!];
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  };
+  const waiting = new Map(live.map(({ story }) => [story.id, new Set(dependencyIds(story).filter((d) => d !== story.id && ids.has(d)))]));
+  const out: string[] = [];
+  while (waiting.size) {
+    const ready = [...waiting].filter(([, deps]) => !deps.size).map(([id]) => id);
+    // A cycle (an error of the check) is broken at its best-placed story, so what waits for it still comes after.
+    const next = (ready.length ? ready : [...waiting.keys()]).sort(before)[0]!;
+    out.push(next);
+    waiting.delete(next);
+    for (const deps of waiting.values()) deps.delete(next);
+  }
+  return out;
+}
+
+/** Whether a backlog says where its stories stand in the build order: then the server keeps it in that order. */
+const hasLayers = (backlog: Backlog) => allStories(backlog).some(({ story }) => story.layer);
+
+/** The backlog with its sequence, and each epic's stories in it (won't-have ones last, as written). */
+export function inBuildOrder(backlog: Backlog): Backlog {
+  if (!hasLayers(backlog)) {
+    // A sequence the backlog no longer supports (given by hand, or kept from a version with layers) is dropped.
+    if (!backlog.sequence) return backlog;
+    const { sequence: _, ...rest } = backlog;
+    return rest;
+  }
+  const sequence = buildSequence(backlog);
+  const at = new Map(sequence.map((id, i) => [id, i]));
+  const place = (s: Story) => at.get(s.id) ?? Number.MAX_SAFE_INTEGER;
+  return {
+    ...backlog,
+    epics: backlog.epics.map((e) => ({ ...e, stories: e.stories.map((s, i) => ({ s, i })).sort((a, b) => place(a.s) - place(b.s) || a.i - b.i).map(({ s }) => s) })),
+    sequence,
+  };
+}
+
+/** Saves a masked backlog as a versioned artifact: a new version when its content changed. A backlog with layers is kept in build order. */
+export function saveBacklog(contexts: ContextRepository, context: string, given: Backlog): Artifact {
+  const backlog = inBuildOrder(given);
   const sourceIds = [...new Set(backlog.epics.flatMap((e) => [...(e.sourceIds ?? []), ...e.stories.flatMap((s) => s.sourceIds ?? [])]))];
   return saveArtifact(contexts, context, {
     kind: "backlog",
@@ -243,6 +299,11 @@ const PRIORITY_LABEL: Record<(typeof PRIORITIES)[number], string> = { must: "Mus
 export function backlogToMarkdown(backlog: Backlog): string {
   const out: string[] = [`# ${backlog.title}`, ""];
   if (backlog.summary) out.push(backlog.summary, "");
+  if (backlog.sequence?.length) {
+    out.push("## Build order", "", buildOrderTable(backlog), "");
+    const graph = backlogDiagrams(backlog)["build-order"];
+    if (graph) out.push("What each story waits for, from left to right:", "", mermaidFlow(graph, "build-order"), "");
+  }
   for (const epic of backlog.epics) {
     out.push(`## ${epic.id}: ${epic.summary}`, "", `**Outcome:** ${epic.outcome}`, "");
     if (epic.priority) out.push(`**Priority:** ${PRIORITY_LABEL[epic.priority]}`, "");
@@ -281,6 +342,53 @@ export function backlogToMarkdown(backlog: Backlog): string {
   return out.join("\n").trimEnd() + "\n";
 }
 
+/** Above this many stories, the build order diagram would be too wide to read: the table stays. */
+export const MAX_DIAGRAM_STORIES = 60;
+
+/**
+ * The backlog's diagrams by the name its Mermaid blocks carry: "build-order", the stories in
+ * sequence with an arrow from each to the stories that wait for it, laid out from left to right.
+ * Only the stories with a dependency, either way, are drawn.
+ */
+export function backlogDiagrams(backlog: Backlog): Record<string, DiagramGraph> {
+  const where = new Map(allStories(backlog).map(({ story }) => [story.id, story]));
+  const sequence = (backlog.sequence ?? []).filter((id) => where.has(id));
+  const inSequence = new Set(sequence);
+  const edges = sequence.flatMap((id) => dependencyIds(where.get(id)!).filter((d) => inSequence.has(d) && d !== id).map((d) => ({ from: d, to: id })));
+  const linked = new Set(edges.flatMap((e) => [e.from, e.to]));
+  const nodes = sequence.filter((id) => linked.has(id));
+  if (!edges.length || nodes.length > MAX_DIAGRAM_STORIES) return {};
+  return {
+    "build-order": {
+      nodes: nodes.map((id) => {
+        const s = where.get(id)!;
+        return { id, label: `${id} ${s.summary}`, kind: s.layer === "data-model" || s.layer === "data-migration" ? ("data" as const) : ("salesforce" as const) };
+      }),
+      edges,
+    },
+  };
+}
+
+/** A diagram as a Mermaid flowchart, its block named so the Confluence page can show it with draw.io. */
+function mermaidFlow(graph: DiagramGraph, name: string): string {
+  const ids = new Map(graph.nodes.map((n, i) => [n.id, `n${i + 1}`]));
+  const lines = ["flowchart LR", ...graph.nodes.map((n) => `  ${ids.get(n.id)}${n.kind === "data" ? "[(" : "["}${label(n.label)}${n.kind === "data" ? ")]" : "]"}`)];
+  for (const e of graph.edges) lines.push(`  ${ids.get(e.from)} --> ${ids.get(e.to)}`);
+  return `\`\`\`mermaid diagram=${name}\n${lines.join("\n")}\n\`\`\``;
+}
+
+/** The stories in build order: what is built when, and what each one waits for. */
+export function buildOrderTable(backlog: Backlog): string {
+  const where = new Map(allStories(backlog).map(({ epic, story }) => [story.id, { epic, story }]));
+  const rows = (backlog.sequence ?? [])
+    .filter((id) => where.has(id))
+    .map((id, i) => {
+      const { epic, story } = where.get(id)!;
+      return [i + 1, `${id} ${story.summary}${story.type === "enabler" ? " (enabler)" : ""}`, epic.id, story.layer ? layerName(story.layer) : "", dependencyIds(story).map((d) => { const r = dependencyReason(story, d); return r ? `${d}: ${r}` : d; }).join("; ")];
+    });
+  return table(["#", "Story", "Epic", "Layer", "Waits for"], rows);
+}
+
 /** A layer's name, by its id. */
 export const layerName = (id: string) => BUILD_LAYERS.find((l) => l.id === id)?.name ?? id;
 
@@ -311,6 +419,9 @@ export interface Finding {
 }
 
 const SCALE = new Set([1, 2, 3, 5, 8, 13]);
+
+/** How a story that uses what another builds, with no dependency on it, reads: an error once a workflow's last epic is written. */
+export const MISSING_DEPENDENCY = "but does not depend on it";
 
 /** How a draft's dependency on a story not written yet reads. */
 export const NOT_WRITTEN = "which is not a story written so far";
@@ -424,6 +535,7 @@ export function checkBacklog(backlog: Backlog, contextDocs: SourceDocument[], la
       else if (backlog.epics.findIndex((e) => e.id === dep) > i) add("warning", epic.id, `Depends on ${dep}, which is listed after it: list the epics in build order.`);
     }
   });
+  findings.push(...orderFindings(backlog));
   for (const cycle of dependencyCycles(backlog)) {
     add("error", cycle[0]!, `Circular dependency: ${cycle.join(" depends on ")}. None of these stories can start first.`);
   }
@@ -470,6 +582,141 @@ export function coverageFindings(backlog: Backlog, requirements: readonly Requir
         ? { level: must, where: r.id, message: `Must requirement ${r.id} is delivered by no story: cite it in the stories that deliver it${must === "error" ? ", or give the reason it is left out" : ""}.` }
         : { level: "warning", where: r.id, message: `${r.priority === "should" ? "Should" : "Could"} requirement ${r.id} is delivered by no story.` },
     );
+}
+
+/** Type words stories write before a name, by the Metadata API type they mean. */
+const TYPE_WORDS: [RegExp, string][] = [
+  [/^(?:(?:record-triggered|scheduled|autolaunched|screen)\s+)?flow$/, "flow"],
+  [/^(?:apex\s*class|apex|class)$/, "apexclass"],
+  [/^(?:apex\s*trigger|trigger)$/, "apextrigger"],
+  [/^(?:custom\s*object|object)$/, "customobject"],
+  [/^(?:custom\s*field|field)$/, "customfield"],
+  [/^permission\s*set\s*group$/, "permissionsetgroup"],
+  [/^permission\s*set$/, "permissionset"],
+  [/^(?:page\s*)?layout$/, "layout"],
+  [/^(?:lightning\s*web\s*component|lwc|lightning\s*component\s*bundle)$/, "lwc"],
+  [/^(?:lightning\s*page|flexi\s*page)$/, "flexipage"],
+  [/^named\s*credential$/, "namedcredential"],
+  [/^report$/, "report"],
+  [/^dashboard$/, "dashboard"],
+];
+const TYPE_PREFIX = /^((?:(?:record-triggered|scheduled|autolaunched|screen)\s+)?flow|apex\s*class|apex\s*trigger|apex|class|trigger|custom\s*object|object|custom\s*field|field|permission\s*set\s*group|permission\s*set|page\s*layout|layout|lightning\s*web\s*component|lightning\s*component\s*bundle|lwc|lightning\s*page|flexi\s*page|named\s*credential|report|dashboard)\s*:?\s+(?=\S)/;
+
+/** A component name as stories write it, for comparing: its type when it gives one, and its name without case or spaces. */
+function componentKey(written: string): { type?: string; name: string } {
+  let text = written.trim().toLowerCase();
+  let type: string | undefined;
+  const prefix = TYPE_PREFIX.exec(text);
+  const suffix = /\s+\((flow|apex|class|trigger|object|field|lwc)\)$/.exec(text);
+  const word = prefix?.[1] ?? suffix?.[1];
+  if (word) {
+    type = TYPE_WORDS.find(([re]) => re.test(word.replace(/\s+/g, " ")))?.[1];
+    text = prefix ? text.slice(prefix[0].length) : text.slice(0, suffix!.index);
+  }
+  return { type, name: text.replace(/\s+/g, "") };
+}
+
+/**
+ * Whether two names name the same component: the same name, and the same type when both give
+ * one. A field is named with its object (Policy__c.Renewal_Date__c): a name alone is not taken
+ * for a field, since a lookup is often named like the object it points to.
+ */
+export function sameComponent(a: string, b: string): boolean {
+  const [x, y] = [componentKey(a), componentKey(b)];
+  return !!x.name && x.name === y.name && (!x.type || !y.type || x.type === y.type);
+}
+
+/** For each story, the stories it waits for, directly or through others. */
+function dependencyClosure(backlog: Backlog): Map<string, Set<string>> {
+  const edges = new Map(allStories(backlog).map(({ story }) => [story.id, dependencyIds(story)]));
+  const out = new Map<string, Set<string>>();
+  for (const id of edges.keys()) {
+    const seen = new Set<string>();
+    const todo = [...(edges.get(id) ?? [])];
+    while (todo.length) {
+      const dep = todo.pop()!;
+      if (seen.has(dep)) continue;
+      seen.add(dep);
+      todo.push(...(edges.get(dep) ?? []));
+    }
+    seen.delete(id);
+    out.set(id, seen);
+  }
+  return out;
+}
+
+/**
+ * The build order, checked on what the stories say they build and use: a story that uses what
+ * another builds depends on it; two stories that build the same component are ordered; a story
+ * that waits for a later layer says why. Won't-have stories build nothing: they are not delivered.
+ */
+export function orderFindings(backlog: Backlog): Finding[] {
+  const findings: Finding[] = [];
+  const stories = allStories(backlog).filter(({ epic, story }) => !isWont(epic, story)).map(({ story }) => story);
+  const closure = dependencyClosure(backlog);
+  const waitsFor = (a: Story, b: Story) => closure.get(a.id)?.has(b.id) ?? false;
+  const builders = (name: string, not: Story) => stories.filter((y) => y !== not && (y.builds ?? []).some((b) => sameComponent(b, name)));
+
+  for (const x of stories) {
+    // Once each, however it is spelled; what the story builds itself is not waited for.
+    const uses = (x.uses ?? []).filter((u, i, all) => all.findIndex((v) => sameComponent(v, u)) === i && !(x.builds ?? []).some((b) => sameComponent(b, u)));
+    for (const used of uses) {
+      const by = builders(used, x);
+      if (!by.length || by.some((y) => waitsFor(x, y))) continue;
+      const before = by.filter((y) => !waitsFor(y, x));
+      findings.push(
+        before.length
+          ? {
+              level: "warning",
+              where: x.id,
+              message: `${x.id} uses ${used}, which ${before.map((y) => y.id).join(" and ")} ${before.length === 1 ? "builds" : "build"}, ${MISSING_DEPENDENCY}: add {"id": "${before[0]!.id}", "reason": "builds ${used}"} to its dependsOn.`,
+            }
+          : { level: "warning", where: x.id, message: `${x.id} uses ${used}, which only ${by.map((y) => y.id).join(" and ")} ${by.length === 1 ? "builds" : "build"}, after ${x.id}: build it in ${x.id} or before it.` },
+      );
+    }
+    const layer = x.layer ? LAYERS.indexOf(x.layer) : -1;
+    for (const id of dependencyIds(x)) {
+      const y = stories.find((s) => s.id === id);
+      if (!y?.layer || layer < 0 || LAYERS.indexOf(y.layer) <= layer || dependencyReason(x, id)) continue;
+      findings.push({
+        level: "warning",
+        where: x.id,
+        message: `${x.id} (${layerName(x.layer!)}) depends on ${id} (${layerName(y.layer)}), a later layer of the build order: give the reason in its dependsOn, or move the work to the right story.`,
+      });
+    }
+  }
+  // Two stories that build the same component, neither waiting for the other.
+  const pairs = new Set<string>();
+  stories.forEach((a, i) => {
+    for (const name of new Set(a.builds ?? [])) {
+      for (const b of stories.slice(i + 1)) {
+        if (!(b.builds ?? []).some((n) => sameComponent(n, name)) || waitsFor(a, b) || waitsFor(b, a) || pairs.has(`${a.id}>${b.id}`)) continue;
+        pairs.add(`${a.id}>${b.id}`);
+        findings.push({
+          level: "warning",
+          where: b.id,
+          message: `${a.id} and ${b.id} both build ${name}, and neither depends on the other: make ${b.id} depend on ${a.id}, or build it in one story.`,
+        });
+      }
+    }
+  });
+  return findings;
+}
+
+/** A component the design adds, changes or retires, by the names a story may give it. */
+export interface DesignComponent {
+  label: string;
+  names: string[];
+}
+
+/** The design's components that no story (but a won't-have one) builds. */
+export function designCoverage(backlog: Backlog, components: readonly DesignComponent[]): Finding[] {
+  const built = allStories(backlog)
+    .filter(({ epic, story }) => !isWont(epic, story))
+    .flatMap(({ story }) => story.builds ?? []);
+  return components
+    .filter((c) => !c.names.some((n) => built.some((b) => sameComponent(b, n))))
+    .map((c) => ({ level: "warning" as const, where: "design", message: `The design's ${c.label} is built by no story: name it in the builds of the story that does, or say in gaps or open questions why it is left out.` }));
 }
 
 /** Each dependency cycle between stories, as the ids along it with the first repeated at the end. */
@@ -526,7 +773,15 @@ export function storyDescription(story: Story, backlog: Backlog, sourceTitles: M
   });
   if (story.nonFunctional?.length) content.push(heading("Non-functional requirements"), bullets(story.nonFunctional));
   if (story.technicalNotes) content.push(heading("Technical notes"), para(txt(story.technicalNotes)));
+  // What the build order says, for a story written with it: a backlog saved before keeps its descriptions, so its issues are not all updated.
+  const deps = dependencyIds(story);
+  if (story.layer || deps.some((id) => dependencyReason(story, id))) {
+    if (deps.length) content.push(heading("Waits for"), bullets(deps.map((id) => dependencyLine(backlog, story, id))));
+    if (story.builds?.length) content.push(heading("Builds"), bullets(story.builds));
+    if (story.uses?.length) content.push(heading("Uses"), bullets(story.uses));
+  }
   const facts = [
+    story.layer ? `Layer: ${layerName(story.layer)}` : "",
     story.storyPoints ? `Story points: ${story.storyPoints}` : "",
     story.priority ? `Priority: ${story.priority}` : "",
     story.requirementIds?.length ? `Requirements: ${story.requirementIds.join(", ")}` : "",
