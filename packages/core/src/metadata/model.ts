@@ -11,6 +11,8 @@ export const COMPONENT_TYPES = [
   "NamedCredential", "ExternalCredential", "RemoteSiteSetting", "ConnectedApp", "ExternalServiceRegistration",
   "PlatformEventChannel", "PlatformEventChannelMember", "Workflow", "WorkflowOutboundMessage", "CustomMetadata",
   "SharingRules", "Role", "Group", "Queue",
+  "LightningComponentBundle", "AuraDefinitionBundle", "QuickAction", "FlexiPage", "BusinessProcess",
+  "CustomPermission", "CustomLabels", "CustomLabel", "GlobalValueSet",
 ] as const;
 /** A Metadata API type name: one of COMPONENT_TYPES, or any other the registry knows. */
 export type ComponentType = (typeof COMPONENT_TYPES)[number] | (string & {});
@@ -24,11 +26,15 @@ export type ComponentType = (typeof COMPONENT_TYPES)[number] | (string & {});
  *   an Apex-defined type, or a person account field (Account.Foo__pc) stands for its contact
  *   field (Contact.Foo__c); a named credential uses an external credential (or, the legacy
  *   kind, an auth provider), an external credential uses an auth provider, and an external
- *   service calls through a named credential;
- * - reads: a formula, rule, flow, code, page or email template uses a field (or queries an object);
+ *   service calls through a named credential; a record type uses a business process, which uses
+ *   its object's stage or status field; a picklist field uses a global value set; a custom
+ *   permission requires another, or belongs to a connected app; a quick action presets a
+ *   record type; an Aura component extends, fires or creates another component;
+ * - reads: a formula, rule, flow, code, page, component or email template uses a field (or
+ *   queries an object), a custom label or a custom permission;
  *   a report shows, groups or filters on a field and is built on a report type; a dashboard
  *   shows a report; a report type is built on objects and offers their fields;
- * - writes: a flow sets a field (or creates, updates or deletes records of an object); Apex
+ * - writes: a flow or quick action sets a field (or creates, updates or deletes records of an object); Apex
  *   publishes a platform event (EventBus.publish of a new Foo__e);
  * - triggers_on: a flow, process or Apex trigger runs for records of an object: when they change
  *   (record-triggered) or on a schedule. Draft and obsolete flows have the edge too, since
@@ -36,12 +42,13 @@ export type ComponentType = (typeof COMPONENT_TYPES)[number] | (string & {});
  * - calls: a flow runs an Apex action, a subflow, an email alert, a quick action, an external
  *   service or a custom screen component; Apex uses another class, starts a flow or calls out
  *   through a named credential (callout:Name); a Visualforce page or component uses its
- *   controller, extensions and components;
+ *   controller, extensions and components; a Lightning web or Aura component uses Apex and
+ *   other components; a quick action opens a flow, page or component; a Lightning page runs a flow;
  * - grants: a permission set or profile gives access to an object, field, class, page, flow,
  *   record type, app, custom permission or layout (how much is in its attrs);
  * - includes: a permission set group holds a permission set;
- * - shows: a layout puts a field, button, related list, page or action in front of users; a
- *   field set lists a field;
+ * - shows: a layout or Lightning page puts a field, button, related list, page, component or
+ *   action in front of users; a quick action's layout shows a field; a field set lists a field;
  * - may_read: Apex builds a query in strings that reads an object or field (a weaker link than
  *   reads: the query is pieced together from the strings and string constants the code holds);
  *   the records of a custom metadata type name an object or field (a mapping the code that

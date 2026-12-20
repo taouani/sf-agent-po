@@ -1,5 +1,5 @@
-// Objects and their children: fields, record types and validation rules, from either the
-// source format (one file per child) or the metadata format (children inside the .object).
+// Objects and their children: fields, record types, validation rules, field sets and business
+// processes, from either the source format (one file per child) or the metadata format (children inside the .object).
 
 import type { ComponentType, EdgeKind, ParsedComponent, ParsedEdge, Ref } from "./model.js";
 import { bool, list, num, obj, str } from "./xml.js";
@@ -38,6 +38,7 @@ export function readObject(name: string, root: Record<string, unknown>, file: st
   for (const r of list(root.recordTypes)) out.push(readRecordType(name, obj(r), file));
   for (const v of list(root.validationRules)) out.push(readValidationRule(name, obj(v), file));
   for (const f of list(root.fieldSets)) out.push(readFieldSet(name, obj(f), file));
+  for (const b of list(root.businessProcesses)) out.push(readBusinessProcess(name, obj(b), file));
   return out;
 }
 
@@ -115,12 +116,15 @@ export function readField(object: string, f: Record<string, unknown>, file: stri
   const field = str(f.fullName) ?? "";
   const valueSet = obj(f.valueSet);
   const values = list(obj(valueSet.valueSetDefinition).value).map(obj);
+  const valueSetName = str(valueSet.valueSetName);
   return {
     type: "CustomField",
     name: `${object}.${field}`,
     parent: object,
     label: str(f.label),
     file,
+    // A picklist on a global value set references it.
+    ...(valueSetName && /^[A-Za-z_]\w*$/.test(valueSetName) ? { refs: [{ kind: "references" as const, type: "GlobalValueSet", name: valueSetName }] } : {}),
     attrs: prune({
       custom: isCustomName(field),
       type: str(f.type),
@@ -137,7 +141,7 @@ export function readField(object: string, f: Record<string, unknown>, file: stri
       summarizedField: str(f.summarizedField),
       summaryForeignKey: str(f.summaryForeignKey),
       summaryOperation: str(f.summaryOperation),
-      valueSetName: str(valueSet.valueSetName),
+      valueSetName,
       restricted: bool(valueSet.restricted),
       controllingField: str(valueSet.controllingField),
       // Only how many: the values and labels can name people or clients, so they are free text.
@@ -157,15 +161,40 @@ export function readField(object: string, f: Record<string, unknown>, file: stri
   };
 }
 
+/** A record type: part of its object, it references the business process it uses, if any. */
 export function readRecordType(object: string, r: Record<string, unknown>, file: string): ParsedComponent {
+  const process = str(r.businessProcess);
   return {
     type: "RecordType",
     name: `${object}.${str(r.fullName) ?? ""}`,
     parent: object,
     label: str(r.label),
     file,
-    attrs: prune({ active: bool(r.active), businessProcess: str(r.businessProcess) }),
+    attrs: prune({ active: bool(r.active), businessProcess: process }),
+    ...(process && /^[A-Za-z_][\w ]*$/.test(process) ? { refs: [{ kind: "references" as const, type: "BusinessProcess", name: `${object}.${process}` }] } : {}),
     text: joinText(str(r.description)),
+  };
+}
+
+/** The field whose values a business process picks, on each object that has them. */
+const PROCESS_FIELDS: Readonly<Record<string, string>> = { opportunity: "StageName", case: "Status", lead: "Status", solution: "Status" };
+
+/**
+ * A business process ("Opportunity.Enterprise_Sales"): part of its object, it references
+ * the field whose values it offers (StageName on opportunities, Status on cases, leads and
+ * solutions). Record types reference the process they use. The values go to `text`.
+ */
+export function readBusinessProcess(object: string, b: Record<string, unknown>, file: string): ParsedComponent {
+  const values = list(b.values).map((v) => str(obj(v).fullName)).filter((v): v is string => !!v);
+  const field = Object.hasOwn(PROCESS_FIELDS, object.toLowerCase()) ? PROCESS_FIELDS[object.toLowerCase()] : undefined;
+  return {
+    type: "BusinessProcess",
+    name: `${object}.${str(b.fullName) ?? ""}`,
+    parent: object,
+    file,
+    attrs: prune({ active: bool(b.isActive), values: values.length || undefined }),
+    ...(field ? { refs: [{ kind: "references" as const, object, path: field }] } : {}),
+    text: joinText(str(b.description), ...values),
   };
 }
 

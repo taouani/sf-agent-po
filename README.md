@@ -125,7 +125,23 @@ The code lives in npm workspaces under `packages/`:
   queries built in strings (`Database.query`) are not read. Permission
   sets and profiles grant (`grants`) objects with their CRUD level, fields (read or edit),
   classes, pages, flows and layouts; permission set groups include (`includes`) permission
-  sets; layouts show (`shows`) their fields, buttons, related lists and actions. Reports read
+  sets; layouts show (`shows`) their fields, buttons, related lists and actions. Lightning
+  web components link (`calls`, `reads`) the Apex classes, objects, fields, custom labels,
+  custom permissions and child components they import or place in their templates, and keep
+  where they can be placed (`exposed`, `targets`, `objects`); their tests and styles are not
+  read. Aura components link their Apex controller, the components, events and labels they
+  use, and the custom fields their expressions name. Lightning pages (FlexiPages) are part of
+  the object of a record page and show (`shows`) the project's components, fields and dynamic
+  actions on them, the flows they run, and the fields and custom permissions their
+  visibility rules test; no property value is kept. Quick actions are part of their object,
+  write (`writes`) what they create or update and the fields they preset (never the preset
+  value), show their layout's fields, and call their flow, page or component. Business
+  processes reference the stage or status field they pick values of, and record types the
+  business process they use. Custom labels are read one by one (`CustomLabel`, part of their
+  `CustomLabels` file), so code, pages and components that read a label reach it; a label's
+  value is `text`. Global value sets keep their values in `text`, and picklist fields on one
+  reference (`references`) it. Custom permissions reference the permissions they require
+  and their connected app; Apex reads one with `FeatureManagement.checkPermission`. Reports read
   (`reads`) their report type and the fields they show, group by, filter on, bucket and chart
   (custom report type columns `Object$Field`, standard ones `Object.Field__c`; Salesforce's
   capitalised names for standard columns are left out); dashboards read the reports their
@@ -151,8 +167,8 @@ The code lives in npm workspaces under `packages/`:
   retrieved: an external credential names its provider in its attrs. Every other
   type in Salesforce's metadata type registry (copied from source-deploy-retrieve 13.12.0,
   Apache-2.0, by `scripts/metadata-registry.mjs`; the library itself is not a dependency) is
-  indexed by name and file, including bundles, static resources, sites, documents, folders
-  and child types such as list views and bot versions. Report, dashboard, document and email
+  indexed by name and file, including static resources, sites, documents, folders and child
+  types such as list views and bot versions. Report, dashboard, document and email
   template names come from folders people name, and are masked like `text`.
   A run parses only the files that changed since the last run of the same source: the
   `metadata_file` table keeps each file's hash and the components read from it, and links
