@@ -3,7 +3,7 @@
 // their text is not kept, except a description.
 
 import type { ComponentType, ParsedComponent, Ref } from "./model.js";
-import { attr, MAX_MARKUP_LENGTH, tags, withoutComments } from "./markup.js";
+import { attr, between, MAX_MARKUP_LENGTH, tags, withoutComments } from "./markup.js";
 import { isCustomName, isStandardObject } from "./objects.js";
 import { bool, list, obj, parseMetadataXml, str } from "./xml.js";
 
@@ -56,13 +56,20 @@ export function jsWithoutComments(code: string): string {
 /** "c-policy-card" (a tag in a template) is the component policyCard. */
 const fromKebab = (tag: string) => tag.replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 
-/** A JS file's import sources: static, re-exported and dynamic. */
+/**
+ * A JS file's import sources: `... from "x"` (imports and re-exports), `import "x"` and
+ * `import("x")`. Each pattern has one run of spaces at most, so long ones cost linear time.
+ */
 function importsOf(code: string): string[] {
   const out: string[] = [];
-  for (const m of code.matchAll(/\b(?:import|export)\s+(?:[\w*{}\s,$]+?\s+from\s*)?["']([^"'\n]+)["']/g)) out.push(m[1]!);
-  for (const m of code.matchAll(/\bimport\s*\(\s*["']([^"'\n]+)["']\s*\)/g)) out.push(m[1]!);
+  for (const m of code.matchAll(/\bfrom\s*["']([^"'\n]+)["']/g)) out.push(m[1]!);
+  for (const m of code.matchAll(/\bimport\s*(?:\(\s*)?["']([^"'\n]+)["']/g)) out.push(m[1]!);
   return out;
 }
+
+/** The refs without those to the component itself: a recursive template, a self-import. */
+const notSelf = (refs: Ref[], type: ComponentType, name: string) =>
+  refs.filter((r) => !("type" in r && (typeof r.type === "string" ? [r.type] : r.type).includes(type) && r.name.toLowerCase() === name.toLowerCase()));
 
 /** What a Lightning web component's JavaScript imports: Apex, fields, labels, permissions, resources, other components. */
 function readLwcImports(code: string, add: (ref: Ref) => void): void {
@@ -122,8 +129,13 @@ export function readLwc(name: string, files: Readonly<Record<string, string>>, f
   let label: string | undefined;
   let text = "";
   const meta = files[`${name}.js-meta.xml`];
-  if (meta) {
-    const root = obj(parseMetadataXml(meta).LightningComponentBundle);
+  let root: Record<string, unknown> | undefined;
+  try {
+    root = meta ? obj(parseMetadataXml(meta).LightningComponentBundle) : undefined;
+  } catch {
+    // A broken .js-meta.xml leaves the code's links.
+  }
+  if (root) {
     label = str(root.masterLabel);
     text = joinText(str(root.description));
     const targets = list(obj(root.targets).target).map(str).filter((t): t is string => !!t);
@@ -139,7 +151,7 @@ export function readLwc(name: string, files: Readonly<Record<string, string>>, f
       for (const m of withoutComments(content).matchAll(/<c-([a-z0-9][a-z0-9_-]*)/gi)) add({ kind: "calls", type: "LightningComponentBundle", name: fromKebab(m[1]!.toLowerCase()) });
     }
   }
-  return { type: "LightningComponentBundle", name, ...(label ? { label } : {}), file, attrs, refs, text };
+  return { type: "LightningComponentBundle", name, ...(label ? { label } : {}), file, attrs, refs: notSelf(refs, "LightningComponentBundle", name), text };
 }
 
 /** Aura markup files and the kind of bundle each makes. */
@@ -204,14 +216,14 @@ export function readAura(name: string, files: Readonly<Record<string, string>>, 
       const type = attr(tag, "type")?.replace(/\[\]$/, "").replace(/^List<(.+)>$/i, "$1");
       if (type && NAME.test(type) && /__c$/i.test(type)) add({ kind: "reads", object: type });
     }
-    for (const m of markup.matchAll(/\{[!#]([^}]{1,2000})\}/g)) {
-      for (const f of m[1]!.matchAll(/\.\s*([A-Za-z_]\w*__(?:c|pc))\b/gi)) add({ kind: "reads", field: f[1]! });
+    for (const expression of [...between(markup, "{!", "}", 2000), ...between(markup, "{#", "}", 2000)]) {
+      for (const f of expression.matchAll(/\.\s*([A-Za-z_]\w*__(?:c|pc))\b/gi)) add({ kind: "reads", field: f[1]! });
     }
     for (const m of markup.matchAll(/\b(?:fieldName|fields)\s*=\s*["']([^"'{}]{1,2000})["']/gi)) {
       for (const f of m[1]!.split(",")) if (CUSTOM_FIELD.test(f.trim())) add({ kind: "reads", field: f.trim() });
     }
   }
-  return { type: "AuraDefinitionBundle", name, file, attrs, refs, text };
+  return { type: "AuraDefinitionBundle", name, file, attrs, refs: notSelf(refs, "AuraDefinitionBundle", name), text };
 }
 
 /** "c:policyCard" is this project's component policyCard; "force:highlightsPanel" is Salesforce's. */
@@ -305,8 +317,9 @@ export function readQuickAction(name: string, root: Record<string, unknown>, fil
       const f = str(o.field);
       if (f && NAME.test(f)) add({ kind: "writes", object: target, path: f });
     }
+    // A custom lookup by its field (Policy__c), a standard one by its relationship (Account for AccountId).
     const parentField = str(root.targetParentField);
-    if (parentField && NAME.test(parentField)) add({ kind: "writes", object: target, path: parentField });
+    if (parentField && NAME.test(parentField)) add({ kind: "writes", object: target, path: isCustomName(parentField) || /id$/i.test(parentField) ? parentField : `${parentField}Id` });
     const recordType = str(root.targetRecordType);
     if (recordType) add({ kind: "references", type: "RecordType", name: recordType.includes(".") ? recordType : `${target}.${recordType}` });
   }

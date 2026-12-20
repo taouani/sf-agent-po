@@ -114,7 +114,7 @@ export default class PolicyCard extends LightningElement {}
   "force-app/main/default/objects/Opportunity/recordTypes/Big.recordType-meta.xml": xml("RecordType", "<fullName>Big</fullName><active>true</active><businessProcess>Enterprise</businessProcess><label>Big</label>"),
   "force-app/main/default/customPermissions/Edit_Policies.customPermission-meta.xml": xml(
     "CustomPermission",
-    "<label>Edit policies</label><description>Can edit</description><isLicensed>false</isLicensed><requiredPermission><customPermission>View_Policies</customPermission><permission>true</permission></requiredPermission>",
+    "<label>Edit policies</label><description>Can edit</description><isLicensed>false</isLicensed><requiredPermission><customPermission>View_Policies</customPermission><dependency>true</dependency></requiredPermission><requiredPermission><customPermission>Old_Rule</customPermission><dependency>false</dependency></requiredPermission>",
   ),
   "force-app/main/default/customPermissions/View_Policies.customPermission-meta.xml": xml("CustomPermission", "<label>View policies</label><isLicensed>false</isLicensed>"),
   "force-app/main/default/labels/CustomLabels.labels-meta.xml": xml(
@@ -128,7 +128,7 @@ export default class PolicyCard extends LightningElement {}
 <customValue><fullName>Closed</fullName><default>false</default><label>Fermé</label><isActive>false</isActive></customValue>
 <description>Statuses</description><masterLabel>Policy statuses</masterLabel><sorted>false</sorted>`,
   ),
-  "force-app/main/default/classes/PolicyController.cls": "public with sharing class PolicyController { public static String title() { return FeatureManagement.checkPermission('Edit_Policies') ? Label.Policy_Title : ''; } }",
+  "force-app/main/default/classes/PolicyController.cls": "public with sharing class PolicyController { public static String title() { return FeatureManagement.checkPermission('Edit_Policies') && System.FeatureManagement.checkPermission('View_Policies') ? Label.Policy_Title : ''; } }",
   "force-app/main/default/classes/PolicyController.cls-meta.xml": xml("ApexClass", "<apiVersion>62.0</apiVersion>"),
   "force-app/main/default/flows/Policy_Renewal.flow-meta.xml": xml("Flow", "<processType>Flow</processType><status>Active</status>"),
 };
@@ -141,6 +141,8 @@ const MDAPI: Record<string, string> = {
   ),
   "src/labels/CustomLabels.labels": xml("CustomLabels", "<labels><fullName>Greeting</fullName><language>en_US</language><protected>false</protected><shortDescription>Hi</shortDescription><value>Hello</value></labels>"),
   "src/quickActions/Account.Log.quickAction": xml("QuickAction", "<type>LogACall</type><targetObject>Task</targetObject><label>Log</label>"),
+  // A standard lookup is named by its relationship: Account for AccountId.
+  "src/quickActions/Account.New_Contact.quickAction": xml("QuickAction", "<type>Create</type><targetObject>Contact</targetObject><targetParentField>Account</targetParentField><label>New contact</label>"),
   "src/aura/accountList/accountList.cmp": `<aura:component><c:accountCard/></aura:component>`,
   "src/aura/accountList/accountList.cmp-meta.xml": xml("AuraDefinitionBundle", "<apiVersion>62.0</apiVersion>"),
   "src/lwc/accountCard/accountCard.js": `import NAME from '@salesforce/schema/Account.Name';`,
@@ -276,7 +278,7 @@ describe("Lightning components, pages, actions and values", () => {
       text: "Policy title\nPolicy of Jane Doe",
     });
     expect(find(parsed, "CustomLabel", "Policy_Title")?.missing).toBeUndefined();
-    expect(edgesOf(parsed, "ApexClass", "PolicyController")).toEqual(["reads CustomLabel:Policy_Title", "reads CustomPermission:Edit_Policies"]);
+    expect(edgesOf(parsed, "ApexClass", "PolicyController")).toEqual(["reads CustomLabel:Policy_Title", "reads CustomPermission:Edit_Policies", "reads CustomPermission:View_Policies"]);
     // A label only used is a placeholder, as before.
     expect(find(parsed, "CustomLabel", "Other_Label")?.missing).toBe(true);
 
@@ -291,6 +293,7 @@ describe("Lightning components, pages, actions and values", () => {
     expect(edgesOf(parsed, "RecordType", "Opportunity.Channel")).toContain("references BusinessProcess:Opportunity.Partner");
     expect(find(parsed, "CustomLabel", "Greeting")).toMatchObject({ parent: "CustomLabels", file: "src/labels/CustomLabels.labels" });
     expect(find(parsed, "QuickAction", "Account.Log")).toMatchObject({ parent: "Account", attrs: { actionType: "LogACall", targetObject: "Task" } });
+    expect(edgesOf(parsed, "QuickAction", "Account.New_Contact")).toEqual(["part_of CustomObject:Account", "writes CustomField:Contact.AccountId", "writes CustomObject:Contact"]);
     expect(edgesOf(parsed, "AuraDefinitionBundle", "accountList")).toEqual(["calls LightningComponentBundle:accountCard"]);
     expect(find(parsed, "LightningComponentBundle", "accountCard")).toMatchObject({ file: "src/lwc/accountCard/accountCard.js", attrs: { exposed: false } });
     expect(edgesOf(parsed, "LightningComponentBundle", "accountCard")).toEqual(["reads CustomField:Account.Name"]);
@@ -315,6 +318,23 @@ describe("Lightning components, pages, actions and values", () => {
     const changed = await scanProject(dir, { cache });
     expect(changed.files).toEqual({ read: 1, reused: 1 });
     expect(edgesOf(changed, "LightningComponentBundle", "a")).toEqual(["calls LightningComponentBundle:b", "calls LightningComponentBundle:c"]);
+  });
+
+  it("links no component to itself, keeps a component's links when its meta file is broken, and reads long code in linear time", async () => {
+    const dir = join(root, "edge");
+    write(dir, {
+      "lwc/treeNode/treeNode.html": "<template><c-tree-node></c-tree-node><c-leaf></c-leaf></template>",
+      "lwc/treeNode/treeNode.js": "import self from 'c/treeNode';",
+      "lwc/treeNode/treeNode.js-meta.xml": "<LightningComponentBundle><isExposed>true</isExp",
+      "lwc/slow/slow.js": `import${" ".repeat(200_000)}x; export${" ".repeat(200_000)}{ y }; const s = "{!${"{!".repeat(100_000)}";`,
+      "aura/slow/slow.cmp": `<aura:component>${"{!".repeat(500_000)}</aura:component>`,
+    });
+    const started = Date.now();
+    const parsed = await scanProject(dir);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(edgesOf(parsed, "LightningComponentBundle", "treeNode")).toEqual(["calls LightningComponentBundle:leaf"]);
+    expect(find(parsed, "LightningComponentBundle", "treeNode")?.attrs).toEqual({});
+    expect(find(parsed, "AuraDefinitionBundle", "slow")).toBeDefined();
   });
 
   it("keeps a bundle by name when one of its files is too broken to read", async () => {

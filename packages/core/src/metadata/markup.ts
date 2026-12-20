@@ -17,7 +17,7 @@ const RECIPIENTS = ["Contact", "Lead", "User"];
 export const attr = (tag: string, name: string) => new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, "i").exec(tag)?.slice(2).find((v) => v !== undefined)?.trim();
 
 /** The text between each `open` and the next `close`, found with indexOf so that unclosed ones cost linear time. */
-function between(text: string, open: string, close: string, max: number): string[] {
+export function between(text: string, open: string, close: string, max: number): string[] {
   const out: string[] = [];
   for (let i = text.indexOf(open); i >= 0; ) {
     const end = text.indexOf(close, i + open.length);

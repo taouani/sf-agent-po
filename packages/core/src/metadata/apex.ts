@@ -557,7 +557,7 @@ export function readApex(type: "ApexClass" | "ApexTrigger", name: string, source
   }
   if (hosts.size) attrs.calloutHosts = [...hosts].sort();
   // FeatureManagement.checkPermission('Edit_Policies') reads a custom permission.
-  for (const m of blanked.matchAll(/(?<![\w.])FeatureManagement\s*\.\s*checkPermission\s*\(\s*'/gi)) {
+  for (const m of blanked.matchAll(/(?<![\w.])(?:System\s*\.\s*)?FeatureManagement\s*\.\s*checkPermission\s*\(\s*'/gi)) {
     const name = literals.get(m.index! + m[0].length - 1)?.trim();
     if (name && /^[A-Za-z_]\w*$/.test(name)) add({ kind: "reads", type: "CustomPermission", name });
   }

@@ -62,14 +62,15 @@ export function readGlobalValueSet(name: string, root: Record<string, unknown>, 
 
 /**
  * A custom permission: what code, pages, components and validation can check. It references
- * the custom permissions it needs turned on with it, and the connected app it belongs to.
+ * the custom permissions it needs turned on with it (a requirement with `dependency` false is
+ * not one), and the connected app it belongs to.
  * Permission sets and profiles grant it.
  */
 export function readCustomPermission(name: string, root: Record<string, unknown>, file: string): ParsedComponent {
   const refs: Ref[] = [];
   for (const r of list(root.requiredPermission).map(obj)) {
     const n = str(r.customPermission);
-    if (n && NAME.test(n) && bool(r.permission) !== false) refs.push({ kind: "references", type: "CustomPermission", name: n });
+    if (n && NAME.test(n) && bool(r.dependency) !== false) refs.push({ kind: "references", type: "CustomPermission", name: n });
   }
   const app = str(root.connectedApp);
   if (app && NAME.test(app)) refs.push({ kind: "references", type: "ConnectedApp", name: app });
