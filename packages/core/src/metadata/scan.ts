@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { COMPONENT_TYPES, type ParseCache, type ParsedComponent, type ParsedMetadata, type Ref } from "./model.js";
-import { componentKey, isCustomName, linkObjects, readCustomMetadataRecord, readField, readFieldSet, readObject, readRecordType, readValidationRule } from "./objects.js";
+import { componentKey, isCustomName, linkObjects, readBusinessProcess, readCustomMetadataRecord, readField, readFieldSet, readObject, readRecordType, readValidationRule } from "./objects.js";
 import { MARKUP_SUFFIX, readMarkup } from "./markup.js";
 import { readFlow } from "./flows.js";
 import { readGroup, readQueue, readRole, readSharingRules } from "./sharing.js";
@@ -14,6 +14,8 @@ import { readLayout, readPermissions, readPermissionSetGroup } from "./access.js
 import { readDashboard, readReport, readReportType } from "./reports.js";
 import { readConnectedApp, readExternalCredential, readExternalService, readNamedCredential, readPlatformEventChannel, readOutboundMessage, readPlatformEventChannelMember, readRemoteSiteSetting, readWorkflow } from "./integrations.js";
 import { classifyFile } from "./registry.js";
+import { readAura, readFlexiPage, readLwc, readQuickAction } from "./ui.js";
+import { readCustomLabels, readCustomPermission, readGlobalValueSet } from "./values.js";
 import { obj, parseMetadataXml } from "./xml.js";
 
 /** Folders never read: tools' caches, dependencies and build output, not metadata. */
@@ -35,7 +37,8 @@ type Kind =
   | "apexClass" | "apexTrigger" | "permissionSet" | "profile" | "permissionSetGroup" | "layout" | "fieldSet" | "markup"
   | "report" | "dashboard" | "reportType"
   | "namedCredential" | "externalCredential" | "remoteSite" | "connectedApp" | "externalService" | "eventChannel" | "eventChannelMember" | "workflow" | "outboundMessage"
-  | "customMetadata" | "sharingRules" | "role" | "group" | "queue";
+  | "customMetadata" | "sharingRules" | "role" | "group" | "queue"
+  | "bundle" | "quickAction" | "flexiPage" | "businessProcess" | "customPermission" | "customLabels" | "globalValueSet";
 
 /**
  * Types read in detail that sit right in their folder: folder, the file's suffix, and the
@@ -74,13 +77,25 @@ const BY_TYPE: Readonly<Record<string, Kind>> = {
   Role: "role",
   Group: "group",
   Queue: "queue",
+  // quickActions/Account.New_Case.quickAction, flexipages/Policy_Record_Page.flexipage...
+  QuickAction: "quickAction",
+  FlexiPage: "flexiPage",
+  CustomPermission: "customPermission",
+  // labels/CustomLabels.labels(-meta.xml): every label of the project in one file.
+  CustomLabels: "customLabels",
+  GlobalValueSet: "globalValueSet",
 };
+
+/** Types made of a folder of files (lwc/policyCard/...), read together as one component. */
+const BUNDLES = new Set(["LightningComponentBundle", "AuraDefinitionBundle"]);
+/** The files of a bundle that are read: code, markup and metadata, not styles or images. */
+const BUNDLE_TEXT = /\.(js|ts|html|cmp|app|evt|intf|tokens|design|xml)$/i;
 
 /** Types read in detail: every other one is indexed by name and file. */
 const DETAILED = new Set<string>(COMPONENT_TYPES);
 
 /** What a file is, from its name and the folders around it, or undefined. */
-export function classify(rel: string): { kind: Kind; object: string; child?: string; type?: string } | undefined {
+export function classify(rel: string): { kind: Kind; object: string; child?: string; type?: string; dir?: string } | undefined {
   // A file in a folder another type owns (an expanded static resource's classes/Foo.cls) is
   // that type's.
   const match = classifyFile(rel);
@@ -92,6 +107,8 @@ export function classify(rel: string): { kind: Kind; object: string; child?: str
   // reports/Sales/Q1/Pipeline.report(-meta.xml), namedCredentials/Foo.namedCredential...:
   // read from their one XML file, named by the registry (in folders people name, for reports).
   if (match && Object.hasOwn(BY_TYPE, match.type)) return { kind: BY_TYPE[match.type]!, object: match.name };
+  // lwc/policyCard/policyCard.js, aura/policyList/policyListController.js: the bundle's folder.
+  if (match && BUNDLES.has(match.type)) return { kind: "bundle", object: match.name, type: match.type, dir: `${match.home}/${match.name}` };
   const parts = rel.split("/");
   const base = parts.at(-1)!;
   const dir = parts.at(-2);
@@ -116,6 +133,7 @@ export function classify(rel: string): { kind: Kind; object: string; child?: str
       recordTypes: [".recordType-meta.xml", "recordType"],
       validationRules: [".validationRule-meta.xml", "validationRule"],
       fieldSets: [".fieldSet-meta.xml", "fieldSet"],
+      businessProcesses: [".businessProcess-meta.xml", "businessProcess"],
     };
     const known = dir && Object.hasOwn(children, dir) ? children[dir] : undefined;
     if (known && base.endsWith(known[0]) && base.length > known[0].length) return { kind: known[1], object: up, child: base.slice(0, -known[0].length) };
@@ -227,8 +245,9 @@ async function packageDirs(root: string, only?: readonly string[]): Promise<stri
 }
 
 /**
- * Reads the objects, fields, record types and validation rules of a project in detail, and
- * every other component the metadata registry knows by name and file. A file or
+ * Reads the types of COMPONENT_TYPES in detail (objects and their children, flows, Apex,
+ * access, layouts and Lightning pages, components, reports, integrations, sharing, labels...),
+ * and every other component the metadata registry knows by name and file. A file or
  * subfolder that cannot be read is skipped and reported, and the rest still indexes. If the
  * project folder or one of its package folders cannot be read at all, this throws: an
  * empty result would otherwise replace a good index.
@@ -291,7 +310,10 @@ export async function scanProject(root: string, options: { exclude?: readonly st
     standIns.add(objectKey);
   };
 
-  for (const file of [...files].sort()) {
+  const sorted = [...files].sort();
+  /** Bundles already read, by folder: their first file reads them all. */
+  const bundlesRead = new Set<string>();
+  for (const [at, file] of sorted.entries()) {
     const what = classify(file);
     if (!what) {
       // Every other type the registry knows: indexed by name and file.
@@ -307,9 +329,18 @@ export async function scanProject(root: string, options: { exclude?: readonly st
       continue;
     }
     try {
-      const size = (await stat(path.join(root, file))).size;
-      if (size > MAX_FILE_BYTES) throw new Error(`larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
-      const content = await readFile(path.join(root, file), "utf8");
+      // A bundle is read whole, once, under its main file's name.
+      let unit = file;
+      let content: string;
+      if (what.kind === "bundle") {
+        if (bundlesRead.has(what.dir!)) continue;
+        bundlesRead.add(what.dir!);
+        ({ unit, content } = await readBundle(root, sorted, at, what));
+      } else {
+        const size = (await stat(path.join(root, file))).size;
+        if (size > MAX_FILE_BYTES) throw new Error(`larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+        content = await readFile(path.join(root, file), "utf8");
+      }
       if (what.kind === "customMetadata") {
         // A record is read every run and never cached nor kept: only what it names is, as links of its type.
         const dot = what.object.indexOf(".");
@@ -330,23 +361,23 @@ export async function scanProject(root: string, options: { exclude?: readonly st
       }
       // An unchanged file is not parsed again: its components come from the last run.
       const hash = options.cache && createHash("sha256").update(`${content.length}:`).update(content).update(meta).digest("hex");
-      let parsed = hash ? options.cache!.get(file, hash) : undefined;
+      let parsed = hash ? options.cache!.get(unit, hash) : undefined;
       if (parsed) reused++;
       else {
-        parsed = readComponents(what, file, content, meta);
+        parsed = readComponents(what, unit, content, meta);
         read++;
       }
-      if (hash) options.cache!.put(file, hash, parsed);
+      if (hash) options.cache!.put(unit, hash, parsed);
       const children = what.kind === "object" || what.kind === "mdapiObject";
       for (const [i, c] of parsed.entries()) {
         // An object's children without a name are left out, as before the cache.
         if (children && i > 0 && c.name.endsWith(".")) skip(file, `a ${c.type} without a name`);
-        else add(c, file);
+        else add(c, unit);
       }
-      knownHome(file);
+      knownHome(unit);
       // A source-format object folder may hold only fields (a standard object the project
       // extends): the object is still part of the project.
-      if (what.kind === "field" || what.kind === "recordType" || what.kind === "validationRule" || what.kind === "fieldSet") standIn(what.object, file.split("/").slice(0, -2).join("/"));
+      if (what.kind === "field" || what.kind === "recordType" || what.kind === "validationRule" || what.kind === "fieldSet" || what.kind === "businessProcess") standIn(what.object, file.split("/").slice(0, -2).join("/"));
     } catch (err) {
       skip(file, reason(err));
       // A file of a type read from its one XML file that is too large or broken to read is
@@ -354,7 +385,7 @@ export async function scanProject(root: string, options: { exclude?: readonly st
       // before the type was read in detail: what points at it does not find it missing.
       const match = classifyFile(file);
       const key = match && componentKey(match.type, match.name);
-      if (match && key && Object.hasOwn(BY_TYPE, match.type) && match.type !== "CustomMetadata" && !seen.has(key) && homes.get(key) === undefined) {
+      if (match && key && (Object.hasOwn(BY_TYPE, match.type) || BUNDLES.has(match.type)) && match.type !== "CustomMetadata" && !seen.has(key) && homes.get(key) === undefined) {
         homes.set(key, match.home);
         add({ type: match.type, name: match.name, file, attrs: {}, text: "", ...(match.parent ? { parent: match.parent, parentType: match.parentType } : {}) }, file);
       }
@@ -373,6 +404,32 @@ export async function scanProject(root: string, options: { exclude?: readonly st
   return { components, edges, skipped, ...(skippedCount > skipped.length ? { skippedCount } : {}), ...(options.cache ? { files: { read, reused } } : {}) };
 }
 
+/** Each bundle's main file, by type: the component is filed under it. */
+const BUNDLE_MAIN: Readonly<Record<string, readonly string[]>> = {
+  LightningComponentBundle: [".js", ".ts", ".html", ".js-meta.xml"],
+  AuraDefinitionBundle: [".cmp", ".app", ".evt", ".intf", ".tokens"],
+};
+
+/**
+ * The text files of the bundle `what` is a file of, from `sorted` (every file of the project,
+ * sorted, so a folder's files follow one another) at `at`, as JSON by their path in the
+ * bundle; and the main file, which names the component. Tests, mocks, styles and images are
+ * left out.
+ */
+async function readBundle(root: string, sorted: readonly string[], at: number, what: NonNullable<ReturnType<typeof classify>>): Promise<{ unit: string; content: string }> {
+  const prefix = `${what.dir}/`;
+  const texts: Record<string, string> = {};
+  for (let j = at; j < sorted.length && sorted[j]!.startsWith(prefix); j++) {
+    const f = sorted[j]!;
+    if (!BUNDLE_TEXT.test(f) || !classifyFile(f)) continue;
+    const size = (await stat(path.join(root, f))).size;
+    if (size > MAX_FILE_BYTES) throw new Error(`${f.slice(prefix.length)} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+    texts[f.slice(prefix.length)] = await readFile(path.join(root, f), "utf8");
+  }
+  const main = (BUNDLE_MAIN[what.type!] ?? []).map((ext) => `${what.object}${ext}`).find((f) => Object.hasOwn(texts, f)) ?? Object.keys(texts)[0];
+  return { unit: main ? `${prefix}${main}` : sorted[at]!, content: JSON.stringify(texts) };
+}
+
 /** The components one file read in detail holds, in the order they are added. */
 function readComponents(what: NonNullable<ReturnType<typeof classify>>, file: string, content: string, meta: string): ParsedComponent[] {
   if (what.kind === "markup") {
@@ -386,6 +443,10 @@ function readComponents(what: NonNullable<ReturnType<typeof classify>>, file: st
       }
     }
     return [readMarkup(what.type!, what.object, content, file, extra)];
+  }
+  if (what.kind === "bundle") {
+    const texts = JSON.parse(content) as Record<string, string>;
+    return [what.type === "AuraDefinitionBundle" ? readAura(what.object, texts, file) : readLwc(what.object, texts, file)];
   }
   if (what.kind === "apexClass" || what.kind === "apexTrigger") return [readApex(what.kind === "apexClass" ? "ApexClass" : "ApexTrigger", what.object, content, file)];
   const doc = parseMetadataXml(content);
@@ -402,6 +463,18 @@ function readComponents(what: NonNullable<ReturnType<typeof classify>>, file: st
       return [readValidationRule(what.object, named(obj(doc.ValidationRule)), file)];
     case "fieldSet":
       return [readFieldSet(what.object, named(obj(doc.FieldSet)), file)];
+    case "businessProcess":
+      return [readBusinessProcess(what.object, named(obj(doc.BusinessProcess)), file)];
+    case "quickAction":
+      return [readQuickAction(what.object, obj(doc.QuickAction), file)];
+    case "flexiPage":
+      return [readFlexiPage(what.object, obj(doc.FlexiPage), file)];
+    case "customPermission":
+      return [readCustomPermission(what.object, obj(doc.CustomPermission), file)];
+    case "customLabels":
+      return readCustomLabels(what.object, obj(doc.CustomLabels), file);
+    case "globalValueSet":
+      return [readGlobalValueSet(what.object, obj(doc.GlobalValueSet), file)];
     case "flow":
       return [readFlow(what.object, obj(doc.Flow), file)];
     case "permissionSet":

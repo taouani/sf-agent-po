@@ -14,7 +14,7 @@ const CUSTOM_FIELD = /^[A-Za-z_]\w*__(?:c|pc)$/i;
 /** Who a Lightning email template's Recipient can be. */
 const RECIPIENTS = ["Contact", "Lead", "User"];
 
-const attr = (tag: string, name: string) => new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, "i").exec(tag)?.slice(2).find((v) => v !== undefined)?.trim();
+export const attr = (tag: string, name: string) => new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, "i").exec(tag)?.slice(2).find((v) => v !== undefined)?.trim();
 
 /** The text between each `open` and the next `close`, found with indexOf so that unclosed ones cost linear time. */
 function between(text: string, open: string, close: string, max: number): string[] {
@@ -29,7 +29,7 @@ function between(text: string, open: string, close: string, max: number): string
 }
 
 /** The markup without its <!-- comments -->, in one pass. */
-function withoutComments(text: string): string {
+export function withoutComments(text: string): string {
   const parts: string[] = [];
   let from = 0;
   for (let i = text.indexOf("<!--"); i >= 0; i = text.indexOf("<!--", from)) {
@@ -43,7 +43,7 @@ function withoutComments(text: string): string {
 }
 
 /** Each opening tag with one of these names, case ignored: its text up to the next ">". */
-function tags(markup: string, lower: string, names: readonly string[]): string[] {
+export function tags(markup: string, lower: string, names: readonly string[]): string[] {
   const out: string[] = [];
   for (const name of names) {
     for (let i = lower.indexOf(`<${name}`); i >= 0; ) {

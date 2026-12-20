@@ -659,7 +659,7 @@ describe("Apex scanning, hard cases", () => {
   });
 
   it("does not crash on folders named after object properties, nor read Apex inside a static resource", async () => {
-    expect(classify("x/lwc/constructor/constructor.js")).toBeUndefined();
+    expect(classify("x/lwc/constructor/constructor.js")).toEqual({ kind: "bundle", object: "constructor", type: "LightningComponentBundle", dir: "x/lwc/constructor" });
     expect(classify("x/objects/A/constructor/B.field-meta.xml")).toBeUndefined();
     expect(classify("x/staticresources/lib/classes/Foo.cls")).toBeUndefined();
     expect(classify("x/classes/services/Foo.cls")).toEqual({ kind: "apexClass", object: "Foo" });
