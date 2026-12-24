@@ -72,8 +72,21 @@ function savedPointsField(contexts: PublishKit["contexts"], context: string, pro
 
 type MappingEntry = JiraMapping["items"][string];
 
+/** A Jira document without what is not text or format: the ids its editor generates (localId), attributes left empty, and the order of keys. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([k]) => k !== "localId")
+      .map(([k, v]) => [k, canonical(v)] as const)
+      .filter(([k, v]) => k !== "attrs" || Object.keys((v ?? {}) as object).length > 0)
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+}
+
 /** What publishing writes of an issue, as Jira holds it: its summary and description, hashed. */
-export const contentHash = (state: Pick<IssueState, "summary" | "description">) => hash(JSON.stringify({ summary: state.summary, description: state.description ?? null }));
+export const contentHash = (state: Pick<IssueState, "summary" | "description">) => hash(JSON.stringify({ summary: state.summary, description: canonical(state.description ?? null) }));
 
 /**
  * How an edit made in Jira was told: "content" (summary, description or story points), "moved" to
