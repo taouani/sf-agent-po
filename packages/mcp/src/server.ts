@@ -91,6 +91,12 @@ const HIDDEN_METADATA = new Set(["masking", "backlog", "fingerprint"]);
 
 function renderDoc(d: SourceDocument): string {
   const visible = Object.fromEntries(Object.entries(d.metadata).filter(([k]) => !HIDDEN_METADATA.has(k)));
+  // What Jira held after a publish, a hash of real values included, only serves to spot edits made there.
+  const jira = visible.jira as { items?: Record<string, Record<string, unknown>> } | undefined;
+  if (jira?.items) {
+    const items = Object.entries(jira.items).map(([id, { content: _content, points: _points, pointsField: _field, parent: _parent, ...entry }]) => [id, entry]);
+    visible.jira = { ...jira, items: Object.fromEntries(items) };
+  }
   const meta = Object.keys(visible).length ? `\nMetadata: ${JSON.stringify(visible)}` : "";
   return `## [${d.id}] ${d.kind}: ${d.title}\nSource: ${d.source}${meta}\n\n${d.content}`;
 }

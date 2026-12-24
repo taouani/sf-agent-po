@@ -31,9 +31,12 @@ export interface JiraMapping {
   /**
    * `hash` covers the masked fields last sent; `labels` are the masked labels this backlog set,
    * so a label removed here is removed in Jira while labels added in Jira stay; `updated` is
-   * Jira's timestamp right after our last write, to spot edits made in Jira since.
+   * Jira's timestamp right after our last write; `content` a hash of the summary and description
+   * as Jira held them then, `parent` its epic, and `points` the story points written to
+   * `pointsField`, to spot edits made in Jira since. Without `content` (published before
+   * next.24), any change counts.
    */
-  items: Record<string, { key: string; url: string; hash?: string; labels?: string[]; updated?: string }>;
+  items: Record<string, { key: string; url: string; hash?: string; labels?: string[]; updated?: string; content?: string; parent?: string; points?: number; pointsField?: string }>;
   /** Dependency links already created, as "BLOCKER>BLOCKED" issue keys. */
   links: string[];
   publishedVersion?: number;

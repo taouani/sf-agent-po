@@ -62,6 +62,10 @@ export interface IssueState {
   summary: string;
   parentKey?: string;
   labels: string[];
+  /** Atlassian Document Format (in clear: compared in memory, never stored or returned). */
+  description?: unknown;
+  /** Given its field: the story points Jira holds. */
+  points?: number;
 }
 
 /** A story as Jira holds it now (in clear: compared in memory, never stored or returned). */
@@ -199,10 +203,20 @@ export class AtlassianClient {
   }
 
   /** What an issue looks like in Jira now: used to detect edits, show what an update replaces, and keep other teams' labels. */
-  async getIssueState(key: string): Promise<IssueState> {
-    const r = await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=updated,summary,parent,labels`);
+  async getIssueState(key: string, pointsField?: string): Promise<IssueState> {
+    if (pointsField !== undefined && !/^customfield_\d+$/.test(pointsField)) throw new Error(`Not a custom field id: ${pointsField}`);
+    const fields = ["updated", "summary", "parent", "labels", "description", ...(pointsField ? [pointsField] : [])].join(",");
+    const r = await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields}`);
     const f = r.fields ?? {};
-    return { updated: String(f.updated ?? ""), summary: f.summary ?? "", parentKey: f.parent?.key, labels: f.labels ?? [] };
+    const points = pointsField ? f[pointsField] : undefined;
+    return {
+      updated: String(f.updated ?? ""),
+      summary: f.summary ?? "",
+      parentKey: f.parent?.key,
+      labels: f.labels ?? [],
+      ...(f.description != null && { description: f.description }),
+      ...(typeof points === "number" && { points }),
+    };
   }
 
   /**

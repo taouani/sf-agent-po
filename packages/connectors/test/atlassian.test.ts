@@ -201,6 +201,16 @@ describe("AtlassianClient", () => {
     });
   });
 
+  it("reads an issue's description and, given its field, story points, to tell edits made in Jira", async () => {
+    const description = { type: "doc", version: 1, content: [] };
+    const { client, calls } = site({
+      "GET /rest/api/3/issue/LUX-8?fields=": { body: { fields: { updated: "u", summary: "S", labels: ["a"], description, customfield_10016: 5 } } },
+    });
+    expect(await client.getIssueState("LUX-8", "customfield_10016")).toEqual({ updated: "u", summary: "S", parentKey: undefined, labels: ["a"], description, points: 5 });
+    expect(calls.at(-1)!.path).toBe("/rest/api/3/issue/LUX-8?fields=updated,summary,parent,labels,description,customfield_10016");
+    await expect(client.getIssueState("LUX-8", "points")).rejects.toThrow("Not a custom field id");
+  });
+
   it("reads stories in bulk, 100 per call, with only the status category", async () => {
     const issues = Array.from({ length: 150 }, (_, i) => ({
       key: `LUX-${i + 1}`,

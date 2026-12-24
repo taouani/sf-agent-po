@@ -1,9 +1,10 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AtlassianError, type AtlassianClient } from "@sf-agent-po/connectors";
-import { ContextRepository, Database, Masker, newVaultKey, Vault, type EntityDetector, type Span } from "@sf-agent-po/core";
+import { ContextRepository, Database, FeedbackRepository, Masker, newVaultKey, Vault, type EntityDetector, type Span } from "@sf-agent-po/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApprovalServer, createServer, mergeLabels, planSubtasks, requestDigest, saveArtifact, storyDescription, storyLabels, writeOrder, type ApprovalRequest, type Backlog, type Decision, type PublishRequest, type Reviewer, type Story } from "../src/index.js";
+import { ApprovalServer, contentHash, createServer, getArtifact, updateArtifactMeta, mergeLabels, planSubtasks, requestDigest, saveArtifact, storyDescription, storyLabels, writeOrder, type ApprovalRequest, type Backlog, type Decision, type PublishRequest, type Reviewer, type Story } from "../src/index.js";
+import type { JiraMapping } from "../src/artifacts.js";
 
 const fakeModel =
   (names: readonly string[]): EntityDetector =>
@@ -22,7 +23,7 @@ function fakeJira() {
   const links: string[] = [];
   let next = 1;
   let clock = 0;
-  const fail: { on?: (op: string, fields: Record<string, any>) => boolean; noSubtasks?: boolean; requireTeam?: boolean } = {};
+  const fail: { on?: (op: string, fields: Record<string, any>) => boolean; noSubtasks?: boolean; requireTeam?: boolean; read?: (key: string) => boolean } = {};
   const client = {
     getProject: async (key: string) => {
       if (key !== "PORT") throw new AtlassianError("No project", 404);
@@ -48,10 +49,19 @@ function fakeJira() {
       writes.push({ op: "create", key, fields });
       return { key, url: `https://acme.atlassian.net/browse/${key}` };
     },
-    getIssueState: async (key: string) => {
+    getIssueState: async (key: string, pointsField?: string) => {
+      if (fail.read?.(key)) throw new AtlassianError("Unavailable", 503);
       const i = issues.get(key);
       if (!i) throw new AtlassianError("Issue does not exist", 404);
-      return { updated: String(i.updated), summary: i.fields.summary, parentKey: i.fields.parent?.key, labels: i.fields.labels ?? [] };
+      const points = pointsField ? i.fields[pointsField] : undefined;
+      return {
+        updated: String(i.updated),
+        summary: i.fields.summary,
+        parentKey: i.fields.parent?.key,
+        labels: i.fields.labels ?? [],
+        description: structuredClone(i.fields.description),
+        ...(typeof points === "number" && { points }),
+      };
     },
     getStories: async (keys: string[]) => new Map(keys.filter((k) => issues.has(k)).map((k) => [k, { status: issues.get(k)!.status ?? "new" }])),
     updateIssue: async (key: string, fields: Record<string, any>) => {
@@ -76,7 +86,7 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((c) => c()));
 });
 
-async function connect(answers: (Partial<Omit<Decision, "digest">> | ((req: ApprovalRequest) => Decision))[] = []) {
+async function connect(answers: (Partial<Omit<Decision, "digest">> | ((req: ApprovalRequest) => Decision))[] = [], withFeedback = false) {
   const db = new Database(":memory:");
   const vault = new Vault(db, newVaultKey());
   const contexts = new ContextRepository(db);
@@ -91,7 +101,7 @@ async function connect(answers: (Partial<Omit<Decision, "digest">> | ((req: Appr
       return typeof a === "function" ? a(req) : { status: "approved", missed: [], ...a, digest: requestDigest(req) };
     },
   };
-  const server = createServer({ contexts, masker, approval, recognizer: async () => Promise.reject(new Error("no OCR")), version: "1.0.0", reviewer: () => reviewer, atlassian: () => jira.client });
+  const server = createServer({ contexts, masker, approval, recognizer: async () => Promise.reject(new Error("no OCR")), version: "1.0.0", reviewer: () => reviewer, atlassian: () => jira.client, ...(withFeedback && { feedback: new FeedbackRepository(db) }) });
   const client = new Client({ name: "test", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -234,11 +244,11 @@ describe("publishing to Jira", () => {
     expect(jira.writes).toHaveLength(3);
   });
 
-  it("updates changed issues, keeps labels added in Jira, and warns about edits made there", async () => {
+  it("leaves an issue edited in Jira as it is, and replaces it only when named in overwrite, keeping labels added there", async () => {
     const { call, seen, jira, input } = await connect();
     const { id } = await saveBacklog(call, backlog(input.id));
     await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
-    // Someone edits S1 in Jira and adds a label.
+    // Someone edits S1 in Jira and adds a label; the backlog changes S1 and S2.
     const s1 = jira.issues.get("PORT-2")!;
     Object.assign(s1.fields, { summary: "Edited by Karim Benali", labels: [...s1.fields.labels, "team-a"] });
     s1.updated += 100;
@@ -246,18 +256,229 @@ describe("publishing to Jira", () => {
       call,
       backlog(input.id, (b) => {
         b.epics[0]!.stories[0]!.labels = ["vip-v2"];
+        b.epics[0]!.stories[1]!.benefit = "the agents know at once";
       }),
     );
-    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    const writes = jira.writes.length;
+    const kept = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(seen.at(-1)!.target).toContain("0 to create, 1 to update, 1 unchanged, 1 skipped, 1 left as edited in Jira, 0 dependency link(s) to add");
+    expect(seen.at(-1)!.body).toContain("S1 · Show the VIP flag: left as it is, edited in Jira since the last publish: PORT-2 is not written (to replace it, name S1 in overwrite)");
+    expect(kept.text).toContain("Updated PORT-3 Set the VIP flag");
+    expect(kept.text).toContain('Edited in Jira since the last publish, so left as they are there and not written: S1 (PORT-2). Tell the user; to replace their Jira edits with this backlog\'s version, publish again with overwrite: ["S1"]');
+    expect(jira.writes.slice(writes).map((w) => w.key)).toEqual(["PORT-3"]);
+    expect(s1.fields.summary).toBe("Edited by Karim Benali");
+
+    // Still edited on the next publish: left again, nothing else to write.
+    const again = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(again.text).toContain("Nothing to publish: nothing else in Jira project PORT differs from this backlog.");
+    expect(again.text).toContain("left as they are there and not written: S1 (PORT-2)");
+
+    expect((await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", overwrite: ["S9"] })).text).toContain("overwrite names S9, which is not in this publish.");
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", overwrite: ["S1", "S2"] });
     expect(r.text).toContain("Updated PORT-2 Show the VIP flag");
+    expect(r.text).toContain("overwrite named S2, not edited in Jira since the last publish: published as usual.");
     const shown = seen.at(-1)!;
-    expect(shown.body).toContain('S1 · Show the VIP flag: update PORT-2; its summary is now "Edited by Karim Benali"; WARNING: edited in Jira');
+    expect(shown.body).toContain('S1 · Show the VIP flag: update PORT-2; its summary is now "Edited by Karim Benali"; WARNING: edited in Jira since the last publish, and named in overwrite');
     expect(shown.target).toContain("1 to update");
     const update = jira.writes.at(-1)!;
     expect(update).toMatchObject({ op: "update", key: "PORT-2" });
     expect(update.fields.labels).toEqual(["team-a", "sf-agent-po", "vip-v2", "moscow-must"]);
     expect(update.fields.summary).toBe("Show the VIP flag");
     expect(r.text).not.toContain("Karim");
+  });
+
+  it("updates an issue whose status or comments changed in Jira, and leaves one whose story points were re-estimated there", async () => {
+    const { call, seen, jira, input } = await connect();
+    const points = { storyPointsField: "customfield_10016" };
+    const { id } = await saveBacklog(call, backlog(input.id));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", ...points });
+    const [s1, s2] = [jira.issues.get("PORT-2")!, jira.issues.get("PORT-3")!];
+    s1.updated += 100; // a comment, a status change
+    // The backlog has no points for S2: the team's estimate is not something a publish replaces, so S2 is not held back.
+    s2.fields.customfield_10016 = 8;
+    s2.updated += 100;
+    const change = (n: number) => backlog(input.id, (b) => {
+      b.epics[0]!.stories[0]!.storyPoints = n;
+      b.epics[0]!.stories[1]!.benefit = `the agents know (${n})`;
+    });
+    await saveBacklog(call, change(5));
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(r.text).toContain("Updated PORT-2 Show the VIP flag");
+    expect(r.text).toContain("Updated PORT-3 Set the VIP flag");
+    expect(seen.at(-1)!.body).toMatch(/S1 · Show the VIP flag: update PORT-2\n/);
+    expect(s1.fields.customfield_10016).toBe(5);
+    expect(s2.fields.customfield_10016).toBe(8);
+
+    s1.fields.customfield_10016 = 13; // re-estimated by the team
+    await saveBacklog(call, change(2));
+    const kept = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(kept.text).toContain("left as they are there and not written: S1 (PORT-2)");
+    expect(s1.fields.customfield_10016).toBe(13);
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", overwrite: ["S1"] });
+    expect(seen.at(-1)!.body).toContain("Jira has 13 story points");
+    expect(s1.fields.customfield_10016).toBe(2);
+  });
+
+  it("leaves the team's estimate when a story points field is used for the first time", async () => {
+    const { call, jira, input } = await connect();
+    const { id } = await saveBacklog(call, backlog(input.id));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    jira.issues.get("PORT-2")!.fields.customfield_10016 = 8;
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", storyPointsField: "customfield_10016" });
+    expect(r.text).toContain("not written: S1 (PORT-2)");
+    expect(jira.issues.get("PORT-2")!.fields.customfield_10016).toBe(8);
+  });
+
+  it("does not replace an edit made in Jira while the approval page was open, even one named in overwrite", async () => {
+    const answers: ((req: ApprovalRequest) => Decision)[] = [];
+    const { call, jira, input } = await connect(answers);
+    const { id } = await saveBacklog(call, backlog(input.id));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    const s1 = jira.issues.get("PORT-2")!;
+    await saveBacklog(call, backlog(input.id, (b) => {
+      b.epics[0]!.stories[0]!.benefit = "always";
+      b.epics[0]!.stories[1]!.benefit = "at once";
+    }));
+    answers.push((req) => {
+      s1.fields.summary = "Edited meanwhile by Karim Benali";
+      return { status: "approved", missed: [], digest: requestDigest(req) } as unknown as Decision;
+    });
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", overwrite: ["S1"] });
+    expect(r.text).toContain("Updated PORT-3");
+    expect(r.text).toContain("Edited in Jira while the user was approving, so left as they are there and not written: S1 (PORT-2)");
+    expect(r.text).not.toContain("Karim");
+    expect(s1.fields.summary).toBe("Edited meanwhile by Karim Benali");
+    expect((await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" })).text).toContain("not written: S1 (PORT-2)");
+  });
+
+  it("leaves an issue it could not read back after writing it", async () => {
+    const { call, jira, input } = await connect();
+    const { id } = await saveBacklog(call, backlog(input.id));
+    jira.fail.read = (key) => key === "PORT-2";
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    jira.fail.read = undefined;
+    const s1 = jira.issues.get("PORT-2")!;
+    s1.fields.summary = "Edited in Jira";
+    await saveBacklog(call, backlog(input.id, (b) => void (b.epics[0]!.stories[0]!.benefit = "always")));
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(r.text).toContain("S1 (PORT-2, maybe edited in Jira");
+    expect(s1.fields.summary).toBe("Edited in Jira");
+  });
+
+  it("leaves a story the team moved to another epic, and moves it back or restores its text when named in overwrite", async () => {
+    const { call, jira, seen, input } = await connect();
+    const { id } = await saveBacklog(call, backlog(input.id));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    const [s1, s2] = [jira.issues.get("PORT-2")!, jira.issues.get("PORT-3")!];
+    s1.fields.parent = { key: "PORT-90" };
+    s2.fields.summary = "Edited in Jira"; // the backlog's S2 did not change
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(r.text).toContain("S1 (PORT-2, moved to another epic in Jira since the last publish)");
+    expect(s1.fields.parent.key).toBe("PORT-90");
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", overwrite: ["S1", "S2"] });
+    expect(seen.at(-1)!.body).toContain("moves from epic PORT-90 to PORT-1");
+    expect(s1.fields.parent.key).toBe("PORT-1");
+    expect(s2.fields.summary).toBe("Set the VIP flag");
+  });
+
+  it("moves the stories of an epic deleted in Jira under the new one", async () => {
+    const { call, jira, input } = await connect();
+    const { id } = await saveBacklog(call, backlog(input.id));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    jira.issues.delete("PORT-1");
+    for (const k of ["PORT-2", "PORT-3"]) delete jira.issues.get(k)!.fields.parent;
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(["PORT-2", "PORT-3"].map((k) => jira.issues.get(k)!.fields.parent.key)).toEqual(["PORT-4", "PORT-4"]);
+  });
+
+  it("tells a comment from an edit on a story published before, by the text it was sent with", async () => {
+    const { call, contexts, jira, input } = await connect([], true);
+    const { id } = await saveBacklog(call, backlog(input.id));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    const doc = getArtifact(contexts, "acme", id);
+    const old = structuredClone((doc.metadata as { jira: JiraMapping }).jira);
+    for (const e of Object.values(old.items)) for (const k of ["content", "parent"] as const) delete e[k];
+    updateArtifactMeta(contexts, "acme", doc, () => ({ jira: old }));
+    jira.issues.get("PORT-2")!.updated += 100; // S1: a comment
+    const s2 = jira.issues.get("PORT-3")!;
+    s2.updated += 100;
+    s2.fields.description.content.push({ type: "paragraph", content: [{ type: "text", text: "Added by the team" }] });
+    await saveBacklog(call, backlog(input.id, (b) => {
+      b.epics[0]!.stories[0]!.benefit = "always";
+      b.epics[0]!.stories[1]!.benefit = "at once";
+    }));
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(r.text).toContain("Updated PORT-2");
+    expect(r.text).toMatch(/not written: S2 \(PORT-3, changed in Jira/);
+    expect(JSON.stringify(s2.fields.description)).toContain("Added by the team");
+    // What tells edits is not for the model.
+    const read = await call("context_read", { context: "acme", ids: [id] });
+    expect(read.text).toContain('"key":"PORT-2"');
+    expect(read.text).not.toMatch(/"content":"[0-9a-f]{64}"/);
+  });
+
+  it("tells edits by Jira's timestamp for a backlog published before, and by content once it is read again", async () => {
+    const { call, contexts, seen, jira, input } = await connect();
+    const { id } = await saveBacklog(call, backlog(input.id));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    // As next.23 kept it: no content.
+    const doc = getArtifact(contexts, "acme", id);
+    const old = structuredClone((doc.metadata as { jira: JiraMapping }).jira);
+    for (const e of Object.values(old.items)) delete e.content;
+    updateArtifactMeta(contexts, "acme", doc, () => ({ jira: old }));
+    jira.issues.get("PORT-2")!.updated += 100; // S1: a comment
+    await saveBacklog(
+      call,
+      backlog(input.id, (b) => {
+        b.epics[0]!.summary = "VIP flag for [PERSON_1], v2";
+        b.epics[0]!.stories[0]!.benefit = "I treat VIPs first, always";
+      }),
+    );
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(seen.at(-1)!.body).toContain("S1 · Show the VIP flag: left as it is, changed in Jira since the last publish (published before next.24, so a comment or a status change counts too): PORT-2 is not written");
+    expect(r.text).toContain("Updated PORT-1 VIP flag for [PERSON_1], v2");
+    const items = (getArtifact(contexts, "acme", id).metadata as { jira: JiraMapping }).jira.items;
+    expect(items.E1!.content).toBeTruthy(); // written again
+    expect(items.S2!.content).toBeTruthy(); // not changed since: read as the baseline
+    expect(items.S1!.content).toBeUndefined();
+  });
+
+  it("keeps the story points field for the project once Jira took it, and forgets it given an empty one", async () => {
+    const { call, contexts, seen, jira, input } = await connect();
+    const kept = () => (contexts.get("acme")!.settings.jiraStoryPointsField as Record<string, string> | undefined)?.PORT;
+    const { id } = await saveBacklog(call, backlog(input.id));
+    // A field Jira refuses is not kept.
+    jira.fail.on = (op, fields) => op === "create" && "customfield_99999" in fields;
+    expect((await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", storyPointsField: "customfield_99999" })).isError).toBe(true);
+    expect(kept()).toBeUndefined();
+    jira.fail.on = undefined;
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", storyPointsField: "customfield_10016" });
+    expect(kept()).toBe("customfield_10016");
+    expect(jira.issues.get("PORT-2")!.fields.customfield_10016).toBe(3);
+    // Kept as soon as a story is written with it, even when the publish fails after.
+    contexts.updateSettings("acme", (s) => ({ ...s, jiraStoryPointsField: {} }));
+    await saveBacklog(call, backlog(input.id, (b) => {
+      b.epics[0]!.stories[0]!.benefit = "always";
+      b.epics[0]!.stories[1]!.summary = "Set the flag";
+    }));
+    jira.fail.on = (op, fields) => op === "update" && fields.summary === "Set the flag";
+    expect((await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", storyPointsField: "customfield_10016" })).isError).toBe(true);
+    expect(kept()).toBe("customfield_10016");
+    jira.fail.on = undefined;
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    // Another agent leaves it out: same hashes, nothing to write.
+    const pages = seen.length;
+    expect((await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" })).text).toContain("Nothing to publish: Jira project PORT is already up to date.");
+    expect(seen).toHaveLength(pages);
+    // Points change: written to the kept field.
+    await saveBacklog(call, backlog(input.id, (b) => void (b.epics[0]!.stories[0]!.storyPoints = 5)));
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    expect(seen.at(-1)!.body).toContain("Story points (customfield_10016): 5");
+    expect(jira.issues.get("PORT-2")!.fields.customfield_10016).toBe(5);
+    // "" forgets it once approved: points go back to the description only.
+    await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", storyPointsField: "" });
+    expect(seen.at(-1)!.body).not.toContain("Story points (");
+    expect(kept()).toBeUndefined();
   });
 
   it("writes nothing when the user rejects, and passes on their comment masked", async () => {
@@ -440,7 +661,7 @@ describe("publishing to Jira", () => {
         b.epics[0]!.stories[0]!.want = "to see the VIP flag at once";
       }),
     );
-    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT" });
+    const r = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", overwrite: ["S1"] });
     expect(r.text).toContain("Their comment: Keep [PRIVATE_");
     expect(r.text).not.toContain("Kimberly");
   });
@@ -471,6 +692,14 @@ describe("publishing to Jira", () => {
     const r = await call("backlog_save", { context: "acme", backlog: backlog(input.id, (b) => (b.epics[0]!.sourceIds = ["call with Karim Benali"])) });
     expect(r.isError).toBe(true);
     expect(r.text).toContain("context document id");
+  });
+
+  it("does not take ids generated by Jira's editor or the order of keys for an edit, but any text or format", () => {
+    const of = (description: unknown) => contentHash({ summary: "S", description });
+    const sent = of({ type: "doc", version: 1, content: [{ type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "A" }] }, { type: "paragraph", content: [] }] });
+    expect(of({ version: 1, type: "doc", content: [{ type: "heading", attrs: { localId: "x", level: 3 }, content: [{ text: "A", type: "text" }] }, { type: "paragraph", attrs: { localId: "y" }, content: [] }] })).toBe(sent);
+    expect(of({ type: "doc", version: 1, content: [{ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "A" }] }, { type: "paragraph", content: [] }] })).not.toBe(sent);
+    expect(of({ type: "doc", version: 1, content: [{ type: "paragraph", content: [] }, { type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "A" }] }] })).not.toBe(sent);
   });
 
   it("merges labels: keeps Jira's own, replaces the ones this backlog set", () => {
@@ -758,7 +987,9 @@ describe("Jira sub-tasks", () => {
       b.epics[0]!.stories[0]!.summary = "Show the VIP flag on the account";
       b.epics[1]!.stories[1]!.dependsOn = ["S4"];
     }));
-    const third = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", epics: ["E1"] });
+    // S1 was edited in Jira: it is replaced only when named.
+    expect((await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", epics: ["E1"], overwrite: ["S4"] })).text).toContain("overwrite names S4, which is not in this publish (epic E1 only).");
+    const third = await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", epics: ["E1"], overwrite: ["S1"] });
     expect(third.text).toMatch(/Updated PORT-2 Show the VIP flag on the account/);
     expect(third.text).toMatch(/Created PORT-\d+ Create field Account\.VIP__c/);
     expect(meta().jira!.subtasks).toEqual(["S5:flow:vip_notify", "S1:customfield:account.vip__c"]);
@@ -847,15 +1078,18 @@ describe("publishing some epics only", () => {
     expect((await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", epics: ["E2"] })).text).toContain("Nothing to publish");
   });
 
-  it("keeps the edited-in-Jira warning of a story of an epic left out that it links to", async () => {
+  it("still leaves a story of an epic left out that was edited in Jira once it is linked to", async () => {
     const { call, jira, input, seen } = await connect();
     const { id } = await saveBacklog(call, withE2(input.id, { dependsOn: ["S1"] }));
     await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", epics: ["E1"] });
-    jira.issues.get("PORT-2")!.updated += 100; // S1 edited in Jira
+    const s1 = jira.issues.get("PORT-2")!;
+    s1.fields.summary = "Edited in Jira"; // S1 edited in Jira
+    s1.updated += 100;
     await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", epics: ["E2"] });
     expect(jira.links).toContain("PORT-2>PORT-5");
     await saveBacklog(call, withE2(input.id, { dependsOn: ["S1"] }, (b) => void (b.epics[0]!.stories[0]!.summary = "Show the VIP flag now")));
     await call("jira_publish", { context: "acme", artifactId: id, projectKey: "PORT", epics: ["E1"] });
-    expect(seen.at(-1)!.body).toMatch(/S1 · .*WARNING: edited in Jira/);
+    expect(seen.at(-1)!.body).toMatch(/S1 · .*left as it is, edited in Jira/);
+    expect(s1.fields.summary).toBe("Edited in Jira");
   });
 });
