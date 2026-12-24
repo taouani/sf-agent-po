@@ -200,11 +200,13 @@ The code lives in npm workspaces under `packages/`:
   `backlog_get` and `backlog_check` read it back. `jira_publish` shows the user every epic
   and story as it will be written, with the real values, what Jira holds now (edited since
   the last publish, moved to another epic, deleted), the labels and the dependency links,
-  and writes only once they approve. An issue whose summary, description or story points were
-  edited in Jira since the last publish is left as it is there, unless its id is in `overwrite`:
-  the mapping keeps a hash of the summary and description as Jira held them right after our
-  write, and the story points (an issue published before next.24 has only Jira's timestamp, so
-  any change counts until it is written again). The story points field given is kept per Jira
+  and writes only once they approve. An issue whose summary, description, story points or
+  epic were changed in Jira since the last publish is left as it is there, unless its id is in
+  `overwrite`: the mapping keeps a hash of the summary and description as Jira held them right
+  after our write, the epic, and the story points when the backlog sets them. Each issue is read
+  again just before it is updated, so an edit made while the approval page is open is left too.
+  For an issue published before next.24, a story is compared with the text kept in
+  `published_story`; otherwise only Jira's timestamp is known, so any change counts. The story points field given is kept per Jira
   project (the context's `jiraStoryPointsField` setting) once Jira took it; `""` forgets it.
   Descriptions are built from the masked backlog and the
   values go into their text nodes. Each issue is recorded as soon as it is written, so a

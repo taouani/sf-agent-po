@@ -76,30 +76,34 @@ type MappingEntry = JiraMapping["items"][string];
 export const contentHash = (state: Pick<IssueState, "summary" | "description">) => hash(JSON.stringify({ summary: state.summary, description: state.description ?? null }));
 
 /**
- * Whether the issue was edited in Jira since our last write: its summary, description or (read
- * from the same field) story points. An entry from before next.24 has only Jira's timestamp, so
- * any change counts there, a comment or a status change too.
+ * How an edit made in Jira was told: "content" (summary, description or story points), "moved" to
+ * another epic, "timestamp" (published before next.24: any change counts, a comment too), or
+ * "unknown" (Jira could not be read back after our last write).
  */
-export function editedSince(entry: MappingEntry, state: IssueState, pointsField: string | undefined): "content" | "timestamp" | undefined {
-  if (entry.content) {
-    const points = !!entry.pointsField && entry.pointsField === pointsField && (state.points ?? null) !== (entry.points ?? null);
-    return contentHash(state) !== entry.content || points ? "content" : undefined;
+type JiraEdit = "content" | "moved" | "timestamp" | "unknown";
+
+/** What a publish would write of an issue besides its text: only what is written can be lost. */
+type Writes = { pointsField?: string; points?: unknown; move?: boolean };
+
+/** Whether the issue holds an edit made in Jira since our last write that writing it again would replace. */
+export function editedSince(entry: MappingEntry, state: IssueState, writes: Writes = {}): JiraEdit | undefined {
+  if (!entry.content) return !entry.updated ? "unknown" : entry.updated !== state.updated ? "timestamp" : undefined;
+  if (contentHash(state) !== entry.content) return "content";
+  if (writes.points !== undefined && state.points !== writes.points) {
+    // Never written to this field: any value there is the team's.
+    const before = entry.pointsField === writes.pointsField ? entry.points : undefined;
+    if (state.points !== before) return "content";
   }
-  return entry.updated && entry.updated !== state.updated ? "timestamp" : undefined;
+  return writes.move && (state.parentKey ?? "") !== (entry.parent ?? "") ? "moved" : undefined;
 }
 
 /** Records what Jira holds of an issue now, as the baseline the next publish compares with. */
-function setBaseline(entry: MappingEntry, state: IssueState, pointsField: string | undefined): void {
+function setBaseline(entry: MappingEntry, state: IssueState, writes: Writes): void {
   entry.updated = state.updated;
   entry.content = contentHash(state);
-  if (pointsField) {
-    entry.pointsField = pointsField;
-    if (state.points !== undefined) entry.points = state.points;
-    else delete entry.points;
-  } else {
-    delete entry.pointsField;
-    delete entry.points;
-  }
+  entry.parent = state.parentKey;
+  entry.pointsField = writes.points !== undefined ? writes.pointsField : undefined;
+  entry.points = writes.points !== undefined ? state.points : undefined;
 }
 
 /** A field value with each string masked, so what is kept holds no personal data in clear. */
@@ -156,7 +160,7 @@ interface PlannedItem {
   /** The issue as it is in Jira now (in clear: for the approval page only). */
   current?: IssueState;
   /** Whether someone edited the issue in Jira since our last write, and how that was told. */
-  editedInJira?: "content" | "timestamp";
+  editedInJira?: JiraEdit;
   /** A kept story that the backlog would move to another epic. */
   wouldMove?: { from?: string; to?: string };
   /** The issue this item was published to no longer exists, so it is created again. */
@@ -164,6 +168,13 @@ interface PlannedItem {
   /** A story that changes epic in Jira: `to` is the epic's key, or undefined when the epic is created in this run. */
   move?: { from?: string; to?: string };
 }
+
+const EDIT_NOTE: Record<JiraEdit, string> = {
+  content: "edited in Jira since the last publish",
+  moved: "moved to another epic in Jira since the last publish",
+  timestamp: "changed in Jira since the last publish (published before next.24, so a comment or a status change counts too)",
+  unknown: "maybe edited in Jira: it could not be read back after the last publish",
+};
 
 /** Labels the publisher sets itself; replaced on every update. */
 const MANAGED_LABEL = new RegExp(`^(sf-agent-po|spike|moscow-.+|layer-(?:${LAYERS.join("|")}))$`);
@@ -229,6 +240,12 @@ export function storyFields(story: Story, backlog: Backlog, titles: Map<string, 
     ...(storyPointsField && story.storyPoints ? { [storyPointsField]: story.storyPoints } : {}),
   };
 }
+
+/** The story points a publish writes for an item, if any, and where. */
+const writesOf = (item: Pick<PlannedItem, "fields">, pointsField: string | undefined): Writes => {
+  const points = pointsField ? item.fields[pointsField] : undefined;
+  return points === undefined ? {} : { pointsField, points };
+};
 
 /** What publishing records of what it sent, to see whether an item changed since. */
 export const itemHash = (fields: PlannedItem["fields"], labels: string[]) => hash(JSON.stringify({ ...fields, labels }));
@@ -480,10 +497,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
         return;
       }
       item.current = state;
-      item.editedInJira = known ? editedSince(known, state, args.storyPointsField) : undefined;
       item.action = known && known.hash === item.hash ? "unchanged" : "update";
-      // Published before next.24 and not changed in Jira since: what Jira holds is what was written.
-      if (known && !known.content && !item.editedInJira) setBaseline(known, state, args.storyPointsField);
     });
 
     // A sub-task still in Jira while its story is created again is left where it is, and a new one goes under the new story.
@@ -515,11 +529,34 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
       throw new Error(
         `overwrite names ${notInPublish.join(", ")}, which ${notInPublish.length > 1 ? "are" : "is"} not in this publish${scope ? ` (epic ${args.epics!.join(", ")} only)` : ""}. Name epic, story or sub-task ids of this backlog.`,
       );
+    const sent = kit.feedback?.sent(args.context, doc.id);
+    const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+    const real = (t: string) => flat(masker.unmask(args.context, t).text);
+    /** Whether Jira still holds a story as it was last sent, for one with no content to compare with. */
+    const asSent = (item: PlannedItem, state: IssueState) => {
+      const was = item.level === "story" ? sent?.get(item.id) : undefined;
+      if (!was || was.truncated || was.issueKey !== item.key || item.move) return false;
+      const { points, pointsField } = writesOf(item, args.storyPointsField);
+      const samePoints = points === undefined || state.points === points || state.points === (was.pointsField === pointsField ? was.points : undefined);
+      return samePoints && real(was.summary) === flat(state.summary) && real(was.text) === flat(adfToText(state.description));
+    };
     for (const item of items) {
-      if (!item.editedInJira || item.action !== "update" || overwrite.has(item.id)) continue;
-      if (item.move) item.wouldMove = item.move;
-      delete item.move;
-      item.action = "keep";
+      const known = mapping.items[item.id];
+      if (!known || !item.current || item.action === "skip") continue;
+      // An epic deleted in Jira leaves its stories without one: not a move the team made.
+      const orphaned = !item.current.parentKey && !!item.epicId && !!byId.get(item.epicId)?.recreate;
+      const writes = { ...writesOf(item, args.storyPointsField), move: !!item.move && !orphaned };
+      const edit = editedSince(known, item.current, writes);
+      if (edit && (edit === "content" || edit === "moved" || !asSent(item, item.current))) item.editedInJira = edit;
+      // No content kept, and not edited since: what Jira holds is what was written.
+      else if (!known.content) setBaseline(known, item.current, writes);
+      if (!item.editedInJira) continue;
+      if (overwrite.has(item.id)) item.action = "update";
+      else if (item.action === "update") {
+        if (item.move) item.wouldMove = item.move;
+        delete item.move;
+        item.action = "keep";
+      }
     }
 
     // Dependency links between stories that do not exist yet. Won't-have stories are not in Jira to link.
@@ -541,7 +578,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
       });
     });
     const missing = outside.filter((_, n) => !outsideStates[n]);
-    const editedOutside = new Set(outside.filter((id, n) => !!outsideStates[n] && !!editedSince(mapping.items[id]!, outsideStates[n]!, args.storyPointsField)));
+    const editedOutside = new Set(outside.filter((id, n) => !!outsideStates[n] && !!editedSince(mapping.items[id]!, outsideStates[n]!)));
     if (missing.length)
       notes.push(
         `Not linked, as their issue is no longer in Jira: ${missing.map((id) => `${id} (${mapping.items[id]!.key})`).join(", ")}. Publish epic ${[...new Set(missing.map((id) => epicOf.get(id)))].join(", ")} to create them again; the links are added then.`,
@@ -655,7 +692,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
         "Creates and updates Jira epics and stories from a backlog artifact, and links dependent stories. The user sees every issue exactly as it will be written, " +
         "with the real values, in their browser, and Jira is written only if they approve it there; the call waits for them. " +
         "Updating replaces the summary and description of issues published before; labels added in Jira, status, assignee and comments are kept. " +
-        "An issue whose summary, description or story points were edited in Jira since the last publish is left as it is there, unless its id is in overwrite. " +
+        "An issue whose summary, description, story points or epic were edited in Jira since the last publish is left as it is there, unless its id is in overwrite. " +
         "Publishing again updates the same issues.",
       inputSchema: {
         context: contextName,
@@ -735,7 +772,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
         const leftInJira = [
           ...(keptItems.length
             ? [
-                `Edited in Jira since the last publish, so left as they are there and not written: ${keptItems.map((i) => `${i.id} (${i.key})`).join(", ")}. ` +
+                `Edited in Jira since the last publish, so left as they are there and not written: ${keptItems.map((i) => `${i.id} (${i.key}${i.editedInJira === "content" ? "" : `, ${EDIT_NOTE[i.editedInJira!]}`})`).join(", ")}. ` +
                   `Tell the user; to replace their Jira edits with this backlog's version, publish again with overwrite: ${JSON.stringify(keptItems.map((i) => i.id))}, only if the user asks for it.`,
               ]
             : []),
@@ -839,14 +876,17 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
           if (i.action === "create") return `create ${issueType(i)}${i.recreate ? ` (its earlier issue ${mapping.items[i.id]!.key} was deleted)` : ""}`;
           if (i.action === "unchanged") return `unchanged ${i.key}`;
           if (i.action === "keep") {
-            const how = i.editedInJira === "content" ? "edited in Jira since the last publish" : "changed in Jira since the last publish (any change counts until it is published again)";
+            const how = EDIT_NOTE[i.editedInJira!];
             const moving = i.wouldMove ? `; it stays under ${i.wouldMove.from ? `epic ${i.wouldMove.from}` : "no epic"}` : "";
             return `left as it is, ${how}: ${i.key} is not written${moving} (to replace it, name ${i.id} in overwrite)`;
           }
           const notes = [
             i.current && i.current.summary !== w.fields.summary ? `its summary is now "${i.current.summary}"` : undefined,
             i.move ? `moves from ${i.move.from ? `epic ${i.move.from}` : "no epic"} to ${i.move.to ?? `the new epic ${i.epicId}`}` : undefined,
-            i.editedInJira ? "WARNING: edited in Jira since the last publish, and named in overwrite: those edits will be replaced" : undefined,
+            i.editedInJira ? `WARNING: ${EDIT_NOTE[i.editedInJira]}, and named in overwrite: those edits will be replaced` : undefined,
+            i.editedInJira && args.storyPointsField && i.current?.points !== undefined && w.fields[args.storyPointsField] !== undefined && i.current.points !== w.fields[args.storyPointsField]
+              ? `Jira has ${i.current.points} story points`
+              : undefined,
             i.level === "subtask" && i.current?.parentKey && i.current.parentKey !== mapping.items[i.parentId!]?.key ? `Jira shows it under ${i.current.parentKey}, where it stays` : undefined,
           ].filter(Boolean);
           return `update ${i.key}${notes.length ? `; ${notes.join("; ")}` : ""}`;
@@ -943,10 +983,11 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
             (state) => state,
             () => undefined,
           );
-        const refreshAfterWrite = async (id: string) => {
-          const state = await readState(id);
+        // Left without one, the next publish leaves the issue as it is rather than risk replacing an edit.
+        const refreshAfterWrite = async (item: PlannedItem) => {
+          const state = await readState(item.id);
           if (!state) return;
-          setBaseline(mapping.items[id]!, state, args.storyPointsField);
+          setBaseline(mapping.items[item.id]!, state, writesOf(item, args.storyPointsField));
           save();
         };
         // A link changes only the timestamp, which is all an issue published before next.24 has to tell edits by.
@@ -962,7 +1003,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
           mapping.items[item.id] = { key, url, hash: item.hash, labels: item.labels };
           keepSent([item]);
           save();
-          await refreshAfterWrite(item.id);
+          await refreshAfterWrite(item);
           // Jira took the story points field.
           if (args.storyPointsField && item.fields[args.storyPointsField] !== undefined) keepPoints();
         };
@@ -982,6 +1023,7 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
           }
         };
 
+        const late: PlannedItem[] = [];
         for (const item of writeOrder(items, backlog)) {
           if (item.action === "unchanged" || item.action === "skip" || item.action === "keep") continue;
           const w = written.get(item.id)!;
@@ -996,13 +1038,20 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
             await keepAfterCreate(item.level);
             done.push(`Created ${result.key} ${item.summary}`);
           } else {
-            const labels = mergeLabels(item.current?.labels ?? [], mapping.items[item.id]?.labels?.map(label), w.labels);
+            // Edited while the approval page was open: not what the user saw, so not replaced, even when named in overwrite.
+            const now = await step(`return ${item.key}`, () => client.getIssueState(item.key!, args.storyPointsField));
+            const seen = item.current!;
+            if (contentHash(now) !== contentHash(seen) || now.parentKey !== seen.parentKey || (writesOf(item, args.storyPointsField).points !== undefined && now.points !== seen.points)) {
+              late.push(item);
+              continue;
+            }
+            const labels = mergeLabels(now.labels, mapping.items[item.id]?.labels?.map(label), w.labels);
             const result = await step(`update ${item.key}`, () => client.updateIssue(item.key!, { ...w.fields, labels, ...parent }));
             await record(item, result.key, result.url);
             done.push(`Updated ${result.key} ${item.summary}${item.move ? `, now under epic ${parentKey}` : ""}`);
           }
         }
-        const edited = new Set(items.filter((i) => i.editedInJira && i.action !== "create" && i.action !== "update").map((i) => i.id));
+        const edited = new Set([...late, ...items.filter((i) => i.editedInJira && i.action !== "update")].map((i) => i.id));
         for (const link of links) {
           const blocker = mapping.items[link.blocker]!.key;
           const blocked = mapping.items[link.blocked]!.key;
@@ -1020,7 +1069,8 @@ export function registerBacklogTools(server: McpServer, kit: PublishKit): void {
         keepPoints();
         // A run that went through keeps the levels no create tried: the user approved them, and Jira refused none.
         for (const level of [...toKeep]) await keepAfterCreate(level);
-        return text(`Published to Jira project ${args.projectKey}${only}:\n${done.map((d) => `- ${d}`).join("\n")}${skippedNote}${noteText}${await comment()}`);
+        const lateNote = late.length ? `\n\nEdited in Jira while the user was approving, so left as they are there and not written: ${late.map((i) => `${i.id} (${i.key})`).join(", ")}. Tell the user, and publish again to see them as they are now.` : "";
+        return text(`Published to Jira project ${args.projectKey}${only}:\n${done.map((d) => `- ${d}`).join("\n") || "- nothing"}${skippedNote}${lateNote}${noteText}${await comment()}`);
       }),
     ),
   );
